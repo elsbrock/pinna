@@ -86,6 +86,8 @@ fn chunk_mean_square(bytes: &[u8]) -> f32 {
 pub struct SpeakerConfig {
     pub backend: Backend,
     pub profile: SpeakerProfile,
+    /// Plug state for automatic output selection on the Echo Dot (2nd gen).
+    pub headphone_jack: Option<watch::Receiver<bool>>,
     pub mixer: MixerRunner,
     pub aplay_bin: String,
     /// ALSA playback device on the Echo Dot.
@@ -150,6 +152,7 @@ impl SpeakerConfig {
         SpeakerConfig {
             backend,
             profile: SpeakerProfile::default(),
+            headphone_jack: None,
             mixer: MixerRunner::default(),
             aplay_bin: "aplay".into(),
             alsa_device: "hw:0,23".into(),
@@ -890,6 +893,7 @@ enum Sink {
 
 struct Session {
     sink: Sink,
+    headphone: bool,
     /// Pacing: frame `anchor_frame` is due at `anchor_t`, later ones at `rate` per second.
     anchor_t: Instant,
     anchor_frame: u64,
@@ -1352,6 +1356,23 @@ impl Actor {
         let mut chunk = Vec::with_capacity(CHUNK_FRAMES * 4);
         loop {
             self.publish_media();
+            let headphone = self
+                .cfg
+                .headphone_jack
+                .as_ref()
+                .map_or(self.cfg.profile.headphone, |jack| *jack.borrow());
+            if self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.headphone != headphone)
+            {
+                self.close_session().await;
+                // These marks refer to frames queued on the closed PCM.
+                for (_, event) in self.finishing.drain(..) {
+                    event.cancel();
+                }
+                continue;
+            }
             if self.session.is_none() {
                 let keep_open = self.cfg.idle_timeout.is_none().then_some(self.open_at);
                 let due = keep_open.is_some_and(|t| Instant::now() >= t);
@@ -1377,7 +1398,7 @@ impl Actor {
                     PlaybackState::Idle
                 });
                 self.warm = false;
-                match self.open_session().await {
+                match self.open_session(headphone).await {
                     Ok(s) => {
                         self.session = Some(s);
                         self.session_open.store(true, Ordering::Relaxed);
@@ -1429,6 +1450,15 @@ impl Actor {
                 _ = tokio::time::sleep_until(wake.into()) => {}
             }
 
+            if self
+                .cfg
+                .headphone_jack
+                .as_ref()
+                .is_some_and(|jack| *jack.borrow() != headphone)
+            {
+                continue;
+            }
+
             let now = Instant::now();
             let player = self.session.as_ref().and_then(Session::player_fd);
             if let Some(c) = self.clocks.as_mut()
@@ -1476,13 +1506,17 @@ impl Actor {
                 continue; // not due yet
             }
             let volume = self.volume.load(Ordering::Relaxed);
-            let pre = 10f32.powf(self.cfg.pre_gain_db / 20.0);
+            let pre = if headphone {
+                1.0
+            } else {
+                10f32.powf(self.cfg.pre_gain_db / 20.0)
+            };
             let mut gain = curve_gain(self.cfg.volume_curve, volume) * pre;
             // An alarm sounds at least at its floor, however low the volume (ADR 0046).
             if let Some(floor) = self.feeder.floor() {
                 gain = gain.max(curve_gain(self.cfg.volume_curve, floor) * pre);
             }
-            let boost = if self.cfg.volume_boost {
+            let boost = if self.cfg.volume_boost && !headphone {
                 10f32.powf(top_boost_db(volume) / 20.0)
             } else {
                 1.0
@@ -1542,8 +1576,13 @@ impl Actor {
 
     /// Mixer arm -> player process -> prime silence -> PCM running -> amp on
     /// -> unmute.
-    async fn open_session(&mut self) -> Result<Session> {
+    async fn open_session(&mut self, headphone: bool) -> Result<Session> {
         let echo = self.cfg.backend.echo_dot_mixer();
+        let profile = SpeakerProfile {
+            headphone,
+            codec_flat: headphone || self.cfg.profile.codec_flat,
+            ..self.cfg.profile.clone()
+        };
         // Only the ALSA player runs at the device's rate.
         let factor = if echo {
             rate_factor(self.cfg.device_rate).ok_or_else(|| {
@@ -1556,13 +1595,7 @@ impl Actor {
         } else {
             1
         };
-        if echo
-            && let Err(e) = self
-                .cfg
-                .mixer
-                .apply(&mixer::playback_arm(&self.cfg.profile))
-                .await
-        {
+        if echo && let Err(e) = self.cfg.mixer.apply(&mixer::playback_arm(&profile)).await {
             let _ = self
                 .cfg
                 .mixer
@@ -1595,12 +1628,18 @@ impl Actor {
         let rate = f64::from(OUT_RATE) * (1.0 + self.clocks.as_ref().map_or(0.0, |c| c.d_spk));
         let mut session = Session {
             sink,
+            headphone,
             anchor_t: Instant::now(),
             anchor_frame: 0,
             rate,
             frames_written: 0,
-            chain: echo
-                .then(|| crate::chain::SpeakerChain::new(self.cfg.mono, self.cfg.highpass_hz)),
+            chain: echo.then(|| {
+                if headphone {
+                    crate::chain::SpeakerChain::new(false, 0.0)
+                } else {
+                    crate::chain::SpeakerChain::new(self.cfg.mono, self.cfg.highpass_hz)
+                }
+            }),
             upsampler: (factor == 2).then(Upsampler2x::new),
             // The PCM just opened: its pointer counts this session's frames.
             pointer: self
@@ -1637,10 +1676,12 @@ impl Actor {
                 let started =
                     wait_pcm_running(self.cfg.pcm_status.as_deref(), &mut session).await?;
                 session.start_clock(started);
-                self.cfg
-                    .mixer
-                    .apply(&mixer::playback_power(self.cfg.profile.codec))
-                    .await?;
+                if !headphone {
+                    self.cfg
+                        .mixer
+                        .apply(&mixer::playback_power(self.cfg.profile.codec))
+                        .await?;
+                }
                 tokio::time::sleep(AMP_SETTLE).await;
                 self.cfg
                     .mixer
@@ -2348,6 +2389,7 @@ mod tests {
     fn null_session(anchor: Instant, written: u64, factor: u64) -> Session {
         Session {
             sink: Sink::Null,
+            headphone: false,
             anchor_t: anchor,
             anchor_frame: 0,
             rate: 48_000.0,
@@ -2782,6 +2824,110 @@ mod tests {
         );
         want.extend(["name=MFP Gpio Mute On", "name=Ext_Speaker_Amp_Switch Off"].map(String::from));
         assert_eq!(lines, want);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn aux_follows_the_jack_while_the_speaker_stays_available() {
+        let (dir, mut cfg) = fake_echodot("aux-jack", "RUNNING");
+        let (jack, plugged) = watch::channel(true);
+        cfg.headphone_jack = Some(plugged);
+        cfg.idle_timeout = None;
+        let log = dir.join("log");
+        let sp = Speaker::new(cfg);
+
+        let wait_for_route = |unmutes: usize| {
+            let log = &log;
+            async move {
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    loop {
+                        let calls = std::fs::read_to_string(log).unwrap_or_default();
+                        if calls.matches("name=MFP Gpio Mute Off").count() == unmutes {
+                            break calls;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("the speaker should arm and unmute on each route")
+            }
+        };
+
+        let first = wait_for_route(1).await;
+        assert!(first.contains("name=Headphone Output Switch On"));
+        assert!(!first.contains("name=Ext_Speaker_Amp_Switch On"));
+
+        let playback = {
+            let sp = sp.clone();
+            tokio::spawn(async move { sp.play_pcm(crate::tone::beep(440.0, 2_200, 0.5)).await })
+        };
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            sp.state()
+                .wait_for(|state| *state == PlaybackState::Playing),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        jack.send_replace(false);
+        let second = wait_for_route(2).await;
+        let speaker = &second[first.len()..];
+        assert!(speaker.contains("name=Headphone Output Switch Off"));
+        assert!(speaker.contains("name=Ext_Speaker_Amp_Switch On"));
+
+        jack.send_replace(true);
+        let third = wait_for_route(3).await;
+        let aux = &third[second.len()..];
+        assert!(aux.contains("name=Headphone Output Switch On"));
+        assert!(!aux.contains("name=Ext_Speaker_Amp_Switch On"));
+
+        tokio::time::timeout(Duration::from_secs(5), playback)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        drop(sp);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn aux_keeps_stereo_and_leaves_the_internal_amp_off() {
+        let (dir, mut cfg) = fake_echodot("aux", "RUNNING");
+        cfg.profile.headphone = true;
+        cfg.mono = true;
+        let pcm_path = dir.join("pcm");
+        std::fs::write(
+            &cfg.aplay_bin,
+            format!("#!/bin/sh\ncat > '{}'\n", pcm_path.display()),
+        )
+        .unwrap();
+        let sp = Speaker::new(cfg);
+        sp.play_pcm(Pcm {
+            rate: OUT_RATE,
+            channels: 2,
+            samples: (0..4_800)
+                .flat_map(|i| {
+                    let tone = (8_000.0 * (i as f32 * std::f32::consts::TAU / 960.0).sin()) as i16;
+                    [tone, -tone]
+                })
+                .collect(),
+        })
+        .await
+        .unwrap();
+
+        let log = std::fs::read_to_string(dir.join("log")).unwrap();
+        assert!(log.contains("name=Headphone Output Switch On"), "{log}");
+        assert!(!log.contains("name=Ext_Speaker_Amp_Switch On"), "{log}");
+        assert!(log.contains("name=MFP Gpio Mute Off"), "{log}");
+
+        let pcm = std::fs::read(pcm_path).unwrap();
+        assert!(pcm.chunks_exact(4).any(|frame| {
+            let left = i32::from(i16::from_le_bytes([frame[0], frame[1]]));
+            let right = i32::from(i16::from_le_bytes([frame[2], frame[3]]));
+            left > 100 && right == -left
+        }));
+        drop(sp);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

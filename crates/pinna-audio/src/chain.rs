@@ -80,7 +80,7 @@ impl Limiter {
 /// The Echo Dot speaker chain, in place on s16le stereo chunks.
 pub struct SpeakerChain {
     mono: bool,
-    eq: SpeakerEq,
+    eq: Option<SpeakerEq>,
     boost: f32,
     limiter: Limiter,
 }
@@ -93,11 +93,11 @@ impl SpeakerChain {
     /// one of them (`pinna_board::SpeakerChannels::Only`): the other channel
     /// would never sound, and the loopback lanes then match (ADR 0004).
     /// `highpass_hz` is the EQ's corner, the board's
-    /// (`pinna_board::Audio::speaker_highpass_hz`).
+    /// (`pinna_board::Audio::speaker_highpass_hz`), or zero for flat AUX.
     pub fn new(mono: bool, highpass_hz: f32) -> Self {
         SpeakerChain {
             mono,
-            eq: SpeakerEq::new(highpass_hz),
+            eq: (highpass_hz > 0.0).then(|| SpeakerEq::new(highpass_hz)),
             boost: 1.0,
             limiter: Limiter::new(Self::CEILING_DBFS, Self::RELEASE_MS, 48_000.0),
         }
@@ -117,7 +117,7 @@ impl SpeakerChain {
             } else {
                 (l, r)
             };
-            let (l, r) = self.eq.process_frame(l, r);
+            let (l, r) = self.eq.as_mut().map_or((l, r), |eq| eq.process_frame(l, r));
             let g = start + (boost - start) * (n as f32 / frames);
             let (l, r) = self.limiter.process(l * g, r * g);
             let l = l.round().clamp(-32768.0, 32767.0) as i16;

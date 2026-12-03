@@ -198,6 +198,8 @@ pub fn micpga_fallback(cmd: &MixerCmd) -> Option<MixerCmd> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpeakerProfile {
     pub codec: Codec,
+    /// Use the external AUX path on the Echo Dot (2nd gen).
+    pub headphone: bool,
     /// Kernel "Speaker Codec Profile": Flat for biscuit (Echo Dot), Radar for
     /// the Echo 2nd gen.
     pub codec_flat: bool,
@@ -215,6 +217,7 @@ impl Default for SpeakerProfile {
     fn default() -> Self {
         SpeakerProfile {
             codec: Codec::Mt8163Aic,
+            headphone: false,
             codec_flat: true,
             hp_driver_gain: 6,
             output_delay: std::time::Duration::ZERO,
@@ -253,9 +256,16 @@ fn mt8519_playback_arm() -> Vec<MixerCmd> {
 
 fn mt8163_playback_arm(profile: &SpeakerProfile) -> Vec<MixerCmd> {
     let gain = profile.hp_driver_gain.to_string();
+    // Older kernels only know the speaker path. AUX has to fail closed there.
+    let output = if profile.headphone {
+        MixerCmd::new("Headphone Output Switch", &["On"])
+    } else {
+        MixerCmd::new("Headphone Output Switch", &["Off"]).optional()
+    };
     vec![
         MixerCmd::new("MFP Gpio Mute", &["On"]),
         MixerCmd::new("Ext_Speaker_Amp_Switch", &["Off"]),
+        output,
         MixerCmd::new("Audio_DacMux_Setting", &["Off"]),
         MixerCmd::new("Board Channel Config", &["Stereo"]),
         MixerCmd::new("Right Channel Only", &["Off"]),
@@ -491,6 +501,7 @@ mod tests {
         let want = [
             "MFP Gpio Mute=On",
             "Ext_Speaker_Amp_Switch=Off",
+            "Headphone Output Switch=Off",
             "Audio_DacMux_Setting=Off",
             "Board Channel Config=Stereo",
             "Right Channel Only=Off",
@@ -518,8 +529,28 @@ mod tests {
             .unwrap();
         assert_eq!(prof.values, vec!["Radar"]);
         assert!(prof.optional);
-        assert_eq!(cmds[9].values, vec!["9", "9"]);
-        assert!(cmds.iter().filter(|c| c.optional).count() == 1);
+        let gain = cmds
+            .iter()
+            .find(|c| c.control == "HP Driver Gain Volume")
+            .unwrap();
+        assert_eq!(gain.values, vec!["9", "9"]);
+        assert_eq!(cmds.iter().filter(|c| c.optional).count(), 2);
+    }
+
+    #[test]
+    fn aux_requires_the_kernel_output_control() {
+        for headphone in [false, true] {
+            let cmds = playback_arm(&SpeakerProfile {
+                headphone,
+                ..Default::default()
+            });
+            let select = cmds
+                .iter()
+                .find(|c| c.control == "Headphone Output Switch")
+                .unwrap();
+            assert_eq!(select.values, [if headphone { "On" } else { "Off" }]);
+            assert_eq!(select.optional, !headphone);
+        }
     }
 
     #[test]
