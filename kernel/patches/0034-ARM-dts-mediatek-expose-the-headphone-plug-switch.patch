@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: michaelrdr <205585494+michaelrdr@users.noreply.github.com>
+Date: Wed, 3 Dec 2026 21:00:00 +0100
+Subject: [PATCH 34/34] ARM: dts: mediatek: expose the MT8163 headphone plug
+ switch
+
+The vendor device tree names GPIO26 as the 3.5 mm jack's contact, for a
+MediaTek accdet driver that Linux lacks. Replace the accdet node with a
+gpio-keys switch on the same pin and the vendor's no-bias pin state, so the
+debounced plug state reaches userspace as SW_HEADPHONE_INSERT. The Biscuit
+kernel reference documents that the contact reads high with a plug in.
+
+The Echo (2nd gen) boots this device tree too, so it gets the switch as
+well. Whether GPIO26 is its jack contact is not checked yet.
+
+Reference: https://github.com/liamtw22/pmaports-biscuit/blob/c7f016650de22f0f759335d9f278936f65c12d54/device/testing/linux-amazon-biscuit/0091-mt8163-biscuit-output-select-jack-and-amp-lifecycle.patch
+---
+diff --git a/arch/arm/boot/dts/mediatek/mt8163-radar-puffin.dts b/arch/arm/boot/dts/mediatek/mt8163-radar-puffin.dts
+--- a/arch/arm/boot/dts/mediatek/mt8163-radar-puffin.dts
++++ b/arch/arm/boot/dts/mediatek/mt8163-radar-puffin.dts
+@@ -1,6 +1,7 @@
+ /dts-v1/;
+ 
+ #include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/input.h>
+ 
+ / {
+ 	model = "MT8163";
+@@ -611,7 +612,7 @@
+ 				phandle = <0x45>;
+ 			};
+ 
+-			eint4 {
++			headphone_jack_pins: eint4 {
+ 				linux,phandle = <0x46>;
+ 				phandle = <0x46>;
+ 
+@@ -2881,17 +2882,19 @@
+ 			clock-names = "wifi-dma";
+ 		};
+ 
+-		accdet@ {
+-			compatible = "mediatek,mt8163-accdet";
+-			interrupt-parent = <0x09>;
+-			interrupts = <0x04 0x04>;
+-			accdet-gpio = <&pio 0x1a 0x00>;
+-			eint-debounce = <0x7d000>;
+-			accdet-plugout-debounce = <0x4e20>;
+-			pinctrl-names = "default\0state_eint_as_int";
+-			pinctrl-0 = <0x45>;
+-			pinctrl-1 = <0x46>;
+-			status = "okay";
++		headphone-jack {
++			compatible = "gpio-keys";
++			label = "pinna-headphone-jack";
++			pinctrl-names = "default";
++			pinctrl-0 = <&headphone_jack_pins>;
++
++			jack {
++				label = "Headphone Jack";
++				linux,input-type = <EV_SW>;
++				linux,code = <SW_HEADPHONE_INSERT>;
++				gpios = <&pio 26 GPIO_ACTIVE_HIGH>;
++				debounce-interval = <50>;
++			};
+ 		};
+ 
+ 		touch@ {

@@ -1,0 +1,247 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: michaelrdr <205585494+michaelrdr@users.noreply.github.com>
+Date: Wed, 3 Dec 2026 21:00:00 +0100
+Subject: [PATCH 33/34] ASoC: mediatek: MT8163: add a headphone output path
+
+"Headphone Output Switch" sends the DAC to the 3.5 mm jack and keeps the
+speaker amplifier off across PCM start, resume and the delayed speaker
+release. The machine driver refuses to change it while the playback PCM is
+open, and refuses to turn the amplifier on while it is set. On a board
+without the DAC mux pins it fails with -ENODEV.
+
+The Echo Dot (2nd gen) amplifier gating was verified on Fire OS by
+EchoLocal: https://github.com/ygelfand/echolocal/pull/181
+---
+diff --git a/sound/soc/mediatek/mt8163/mt8163-afe.c b/sound/soc/mediatek/mt8163/mt8163-afe.c
+index aac4a5e..9d749eb 100644
+--- a/sound/soc/mediatek/mt8163/mt8163-afe.c
++++ b/sound/soc/mediatek/mt8163/mt8163-afe.c
+@@ -189,6 +189,7 @@ struct mt8163_afe {
+ 	bool clocks_enabled;
+ 	bool pmic_clock_enabled;
+ 	bool running;
++	bool headphone_output;
+ 	bool low_jitter;
+ 	bool pcm_data_logged;
+ 	bool pcm_start_logged;
+@@ -262,6 +263,10 @@ int mt8163_afe_select_amp(struct device *dev, bool enable)
+ {
+ 	struct mt8163_afe *afe = mt8163_afe_from_dev(dev);
+ 
++	/* PCM start and resume also call this, independently of userspace. */
++	if (afe && READ_ONCE(afe->headphone_output))
++		enable = false;
++
+ 	if (afe && afe->amp_gpiod) {
+ 		gpiod_set_value_cansleep(afe->amp_gpiod, enable);
+ 		return 0;
+@@ -272,6 +277,27 @@ int mt8163_afe_select_amp(struct device *dev, bool enable)
+ }
+ EXPORT_SYMBOL_GPL(mt8163_afe_select_amp);
+ 
++int mt8163_afe_set_headphone_output(struct device *dev, bool enabled)
++{
++	struct mt8163_afe *afe = mt8163_afe_from_dev(dev);
++	int ret;
++
++	if (!afe)
++		return -ENODEV;
++	if (enabled) {
++		if (!afe->dac_gpiod &&
++		    (IS_ERR_OR_NULL(afe->pins[MT8163_PIN_DAC_ON]) ||
++		     IS_ERR_OR_NULL(afe->pins[MT8163_PIN_DAC_OFF])))
++			return -ENODEV;
++		ret = mt8163_afe_select_amp(dev, false);
++		if (ret)
++			return ret;
++	}
++	WRITE_ONCE(afe->headphone_output, enabled);
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mt8163_afe_set_headphone_output);
++
+ int mt8163_afe_select_dac(struct device *dev, bool enable)
+ {
+ 	struct mt8163_afe *afe = mt8163_afe_from_dev(dev);
+@@ -895,7 +921,7 @@ static int mt8163_pcm_prepare(struct snd_soc_component *component,
+ 	ret = mt8163_afe_select_mclk(afe->dev);
+ 	if (ret)
+ 		goto safe;
+-	ret = mt8163_afe_select_dac(afe->dev, false);
++	ret = mt8163_afe_select_dac(afe->dev, READ_ONCE(afe->headphone_output));
+ 	if (ret)
+ 		goto safe;
+ 
+diff --git a/sound/soc/mediatek/mt8163/mt8163-afe.h b/sound/soc/mediatek/mt8163/mt8163-afe.h
+index 193cdaf..95a04b5 100644
+--- a/sound/soc/mediatek/mt8163/mt8163-afe.h
++++ b/sound/soc/mediatek/mt8163/mt8163-afe.h
+@@ -10,6 +10,7 @@ int mt8163_afe_select_i2s(struct device *dev, bool enable);
+ int mt8163_afe_set_low_jitter(struct device *dev, bool enable);
+ int mt8163_afe_select_pmic(struct device *dev, bool enable);
+ int mt8163_afe_select_amp(struct device *dev, bool enable);
++int mt8163_afe_set_headphone_output(struct device *dev, bool enabled);
+ int mt8163_afe_select_dac(struct device *dev, bool enable);
+ int mt8163_afe_select_mclk(struct device *dev);
+ 
+diff --git a/sound/soc/mediatek/mt8163/mt8163-radar-puffin.c b/sound/soc/mediatek/mt8163/mt8163-radar-puffin.c
+index ef5b461..94f9bc5 100644
+--- a/sound/soc/mediatek/mt8163/mt8163-radar-puffin.c
++++ b/sound/soc/mediatek/mt8163/mt8163-radar-puffin.c
+@@ -9,6 +9,7 @@
+  */
+ 
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+@@ -271,6 +272,9 @@ struct radar_card {
+ 	unsigned int hd_output;
+ 	unsigned int ignore_ramp;
+ 	unsigned int speaker_profile;
++	struct mutex playback_lock;
++	bool playback_open;
++	bool headphone_output;
+ 	bool speaker_mclk_enabled;
+ 	bool speaker_release_pending;
+ 	unsigned int speaker_release_retries;
+@@ -451,13 +455,56 @@ static int radar_amp_put(struct snd_kcontrol *kcontrol,
+ 
+ 	if (requested >= ARRAY_SIZE(radar_on_off))
+ 		return -EINVAL;
+-	if (priv->amp_enable == requested)
+-		return 0;
+-	ret = mt8163_afe_select_amp(&priv->afe_pdev->dev, requested);
+-	if (ret)
+-		return ret;
+-	priv->amp_enable = requested;
+-	return 1;
++	mutex_lock(&priv->playback_lock);
++	if (requested && priv->headphone_output) {
++		ret = -EBUSY;
++	} else if (priv->amp_enable == requested) {
++		ret = 0;
++	} else {
++		ret = mt8163_afe_select_amp(&priv->afe_pdev->dev, requested);
++		if (!ret) {
++			priv->amp_enable = requested;
++			ret = 1;
++		}
++	}
++	mutex_unlock(&priv->playback_lock);
++	return ret;
++}
++
++static int radar_headphone_get(struct snd_kcontrol *kcontrol,
++			      struct snd_ctl_elem_value *value)
++{
++	struct radar_card *priv = radar_kcontrol_priv(kcontrol);
++
++	value->value.enumerated.item[0] = READ_ONCE(priv->headphone_output);
++	return 0;
++}
++
++static int radar_headphone_put(struct snd_kcontrol *kcontrol,
++			      struct snd_ctl_elem_value *value)
++{
++	struct radar_card *priv = radar_kcontrol_priv(kcontrol);
++	unsigned int requested = value->value.enumerated.item[0];
++	int ret;
++
++	if (requested >= ARRAY_SIZE(radar_on_off))
++		return -EINVAL;
++
++	mutex_lock(&priv->playback_lock);
++	if (priv->headphone_output == requested) {
++		ret = 0;
++	} else if (priv->playback_open) {
++		ret = -EBUSY;
++	} else {
++		ret = mt8163_afe_set_headphone_output(&priv->afe_pdev->dev, requested);
++		if (!ret) {
++			WRITE_ONCE(priv->headphone_output, requested);
++			priv->amp_enable = 0;
++			ret = 1;
++		}
++	}
++	mutex_unlock(&priv->playback_lock);
++	return ret;
+ }
+ 
+ static int radar_dac_route_get(struct snd_kcontrol *kcontrol,
+@@ -535,6 +582,8 @@ static const struct snd_kcontrol_new radar_controls[] = {
+ 		     radar_codec_mute_get, radar_codec_mute_put),
+ 	SOC_ENUM_EXT("Ext_Speaker_Amp_Switch", radar_on_off_enum,
+ 		     radar_amp_get, radar_amp_put),
++	SOC_ENUM_EXT("Headphone Output Switch", radar_on_off_enum,
++		     radar_headphone_get, radar_headphone_put),
+ 	SOC_ENUM_EXT("Audio_DacMux_Setting", radar_on_off_enum,
+ 		     radar_dac_route_get, radar_dac_route_put),
+ 	SOC_ENUM_EXT("Right Channel Only", radar_on_off_enum,
+@@ -735,6 +784,10 @@ static void radar_speaker_release_work(struct work_struct *work)
+ 		return;
+ 	}
+ 	priv->codec_mute = 0;
++	if (priv->headphone_output) {
++		priv->speaker_release_pending = false;
++		return;
++	}
+ 	ret = mt8163_afe_select_amp(&priv->afe_pdev->dev, true);
+ 	if (ret) {
+ 		dev_err(component->dev, "cannot enable speaker amplifier: %d\n", ret);
+@@ -758,19 +811,22 @@ static int radar_speaker_startup(struct snd_pcm_substream *substream)
+ 	struct radar_card *priv = snd_soc_card_get_drvdata(rtd->card);
+ 	int ret;
+ 
++	mutex_lock(&priv->playback_lock);
+ 	ret = mt8163_afe_select_amp(&priv->afe_pdev->dev, false);
+ 	if (ret)
+-		return ret;
++		goto out;
+ 	priv->amp_enable = 0;
+ 	/* Stock Puffin ext_speaker_output uses the board DacMux Off path. */
+ 	ret = mt8163_afe_select_dac(&priv->afe_pdev->dev, false);
+ 	if (ret)
+-		return ret;
++		goto out;
+ 	priv->dac_route = 0;
+ 	ret = radar_speaker_enable_clocks(priv);
+-	if (ret)
+-		return ret;
+-	return 0;
++	if (!ret)
++		priv->playback_open = true;
++out:
++	mutex_unlock(&priv->playback_lock);
++	return ret;
+ }
+ 
+ static void radar_speaker_shutdown(struct snd_pcm_substream *substream)
+@@ -780,6 +836,9 @@ static void radar_speaker_shutdown(struct snd_pcm_substream *substream)
+ 	int ret;
+ 
+ 	ret = radar_speaker_safe(priv);
++	mutex_lock(&priv->playback_lock);
++	priv->playback_open = false;
++	mutex_unlock(&priv->playback_lock);
+ 	if (ret)
+ 		dev_err(priv->card.dev, "Speaker shutdown cleanup failed: %d\n",
+ 			ret);
+@@ -996,7 +1055,7 @@ static int radar_speaker_trigger(struct snd_pcm_substream *substream, int cmd)
+ 	 * engine on 6.1.  The physical amp GPIO is asserted by the MT8163 AFE
+ 	 * trigger after DL1/routes are live, matching the old I2S-start boundary.
+ 	 * Keep the machine-visible control state in sync here. */
+-	priv->amp_enable = 1;
++	priv->amp_enable = !priv->headphone_output;
+ 	priv->speaker_release_pending = false;
+ 	radar_log_codec_state(component, "machine-trigger-end");
+ 
+@@ -1191,6 +1250,7 @@ static int radar_card_probe(struct platform_device *pdev)
+ 	/* Puffin's DT audiosys node declares channel-type=MonoRight. */
+ 	priv->channel_config = 2;
+ 	priv->right_only = 1;
++	mutex_init(&priv->playback_lock);
+ 	INIT_DELAYED_WORK(&priv->speaker_release_work,
+ 			  radar_speaker_release_work);
+ 	ret = radar_find_components(dev, priv);
