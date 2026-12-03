@@ -9,6 +9,7 @@ pub use pinna_board as board;
 pub mod anim;
 pub mod buttons;
 pub mod ident;
+pub mod jack;
 pub mod led;
 pub mod privacy;
 pub mod virt;
