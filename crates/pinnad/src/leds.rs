@@ -117,6 +117,19 @@ pub struct LedState {
     /// The call with another member (ADR 0037): ringing, calling, or in a
     /// call. Shown only where the idle ring would show; see [`frame_for`].
     pub call: Option<Effect>,
+    /// Both volume keys are held to reset the satellite (ADR 0050). Shown
+    /// above everything else.
+    pub reset: Option<ResetRing>,
+}
+
+/// The ring of a factory reset at the device (ADR 0050).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ResetRing {
+    /// Both volume keys held since then: the arc fills, then the whole ring
+    /// is white.
+    Holding(Instant),
+    /// The keys are up and the satellite restarts: dark until it does.
+    Restarting,
 }
 
 impl Default for LedState {
@@ -132,6 +145,7 @@ impl Default for LedState {
             brightness: 100,
             baby_monitor: None,
             call: None,
+            reset: None,
         }
     }
 }
@@ -140,6 +154,10 @@ impl Default for LedState {
 /// ring at brightness 0 still shows that a room is heard. Placeholder, settled
 /// by eye in the dark.
 const BABY_MONITOR_FLOOR: u8 = 20;
+
+/// The reset's arc keeps this share of brightness (ADR 0050), so a ring at
+/// brightness 0 still shows what the held keys will do. Placeholder.
+const RESET_FLOOR: u8 = 20;
 
 /// `music`: the band levels sounding now, if music is playing. `speech`: the
 /// reply's smoothed level (0..=1) while it is heard; without it the speaking
@@ -153,6 +171,17 @@ pub fn frame_for(
     speech: Option<f32>,
     boot: Option<Frame>,
 ) -> Frame {
+    // Someone at the device is about to reset it (ADR 0050): nothing else
+    // shows, not even an overlay.
+    match state.reset {
+        Some(ResetRing::Holding(since)) => {
+            let k = f32::from(state.brightness.max(RESET_FLOOR)) / 100.0;
+            return render(Effect::ResetHold, now.saturating_duration_since(since))
+                .map(|px| scale(px, k));
+        }
+        Some(ResetRing::Restarting) => return [Rgb::OFF; RING_PIXELS],
+        None => {}
+    }
     let mut frame = unscaled_frame(state, music, base_since, now, speech, boot);
     if state.brightness < 100 {
         let k = f32::from(state.brightness) / 100.0;
@@ -887,6 +916,46 @@ mod tests {
         let f = frame_for(&s, None, now, now, None, None);
         assert_ne!(f[FRONT_CENTRE[0]], Rgb::OFF);
         assert_eq!(lit(&f), 1);
+    }
+
+    #[test]
+    fn the_reset_ring_shows_above_everything_at_a_floor() {
+        let now = Instant::now();
+        let held = now - pinna_hal::buttons::RESET_HOLD;
+        let mut s = LedState {
+            base: Effect::Muted,
+            overlay: Some((Effect::Volume(50), now)),
+            timer: Some(0.5),
+            setup: true,
+            call: Some(Effect::InCall),
+            brightness: 0,
+            reset: Some(ResetRing::Holding(held)),
+            ..Default::default()
+        };
+        assert_eq!(
+            frame_for(&s, None, now, now, None, Some([Rgb::OFF; RING_PIXELS])),
+            [scale(pinna_hal::anim::RESET, 0.2); RING_PIXELS]
+        );
+        s.brightness = 100;
+        assert_eq!(
+            frame_for(&s, None, now, now, None, None),
+            [pinna_hal::anim::RESET; RING_PIXELS]
+        );
+        s.reset = Some(ResetRing::Holding(now - pinna_hal::buttons::RESET_HOLD / 2));
+        assert_eq!(
+            frame_for(&s, None, now, now, None, None),
+            render(Effect::ResetHold, pinna_hal::buttons::RESET_HOLD / 2)
+        );
+        s.reset = Some(ResetRing::Restarting);
+        assert_eq!(
+            frame_for(&s, None, now, now, None, None),
+            [Rgb::OFF; RING_PIXELS]
+        );
+        s.reset = None;
+        assert_eq!(
+            frame_for(&s, None, now, now, None, None),
+            render(Effect::Volume(50), Duration::ZERO)
+        );
     }
 
     #[test]

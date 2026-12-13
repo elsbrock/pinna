@@ -1,5 +1,6 @@
 //! Physical buttons via evdev, with software autorepeat and long-press
-//! detection (a port of LibreEcho's buttond input handling).
+//! detection (a port of LibreEcho's buttond input handling), and the hold of
+//! both volume keys that resets the satellite (ADR 0050).
 
 use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
@@ -12,6 +13,11 @@ const INPUT_DIR: &str = "/dev/input";
 pub const REPEAT_DELAY: Duration = Duration::from_millis(400);
 pub const REPEAT_INTERVAL: Duration = Duration::from_millis(150);
 pub const LONG_PRESS: Duration = Duration::from_secs(2);
+/// Both volume keys held this long reset the satellite once released (ADR 0050).
+pub const RESET_HOLD: Duration = Duration::from_secs(10);
+/// An armed hold whose keys aren't both up this long after is cancelled, so a
+/// release that went missing can't hold the ring white for good (ADR 0050).
+pub const RESET_RELEASE_WITHIN: Duration = Duration::from_secs(60);
 pub const RESCAN_INTERVAL: Duration = Duration::from_secs(5);
 
 pub use crate::board::{
@@ -31,6 +37,40 @@ pub enum ButtonEvent {
     Repeat(Button),
     /// Action held for at least [`LONG_PRESS`]; emitted once per hold.
     LongPress(Button),
+    /// Volume Up and Volume Down held together (ADR 0050).
+    Reset(ResetHold),
+}
+
+/// The steps of a hold of both volume keys (ADR 0050). While one runs, the
+/// volume keys send no presses, repeats or releases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResetHold {
+    /// The second volume key went down while the other was held.
+    Started,
+    /// Both were held for [`RESET_HOLD`]: releasing them resets.
+    Armed,
+    /// A volume key was released before [`RESET_HOLD`], or the keys weren't
+    /// both up within [`RESET_RELEASE_WITHIN`] after it.
+    Cancelled,
+    /// Both volume keys are up after the hold was armed: reset now.
+    Released,
+}
+
+/// Where a hold of both volume keys stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Combo {
+    Holding {
+        since: Instant,
+    },
+    Armed {
+        at: Instant,
+    },
+    /// Cancelled: the key still held stays silent until it is released.
+    Cancelled,
+}
+
+fn is_volume(button: Button) -> bool {
+    matches!(button, Button::VolumeUp | Button::VolumeDown)
 }
 
 struct Held {
@@ -44,6 +84,7 @@ struct Held {
 #[derive(Default)]
 pub struct KeyTracker {
     held: Vec<Held>,
+    combo: Option<Combo>,
 }
 
 impl KeyTracker {
@@ -59,10 +100,37 @@ impl KeyTracker {
         match (value, idx) {
             (0, Some(i)) => {
                 self.held.remove(i);
+                if is_volume(button)
+                    && let Some(combo) = self.combo
+                {
+                    return self.combo_release(combo);
+                }
                 Some(ButtonEvent::Release(button))
             }
             (0, None) => None,
             (_, Some(_)) => None,
+            (_, None) if is_volume(button) && self.volume_held() => {
+                // The second volume key: the hold starts, or starts again
+                // after a cancel. Neither key repeats from here.
+                self.held.push(Held {
+                    button,
+                    next_repeat: None,
+                    long_at: None,
+                });
+                for h in &mut self.held {
+                    if is_volume(h.button) {
+                        h.next_repeat = None;
+                    }
+                }
+                match self.combo {
+                    // Once armed, it resets when both are up.
+                    Some(Combo::Armed { .. }) => None,
+                    _ => {
+                        self.combo = Some(Combo::Holding { since: now });
+                        Some(ButtonEvent::Reset(ResetHold::Started))
+                    }
+                }
+            }
             (_, None) => {
                 self.held.push(Held {
                     button,
@@ -74,17 +142,58 @@ impl KeyTracker {
         }
     }
 
+    /// A volume key is down.
+    fn volume_held(&self) -> bool {
+        self.held.iter().any(|h| is_volume(h.button))
+    }
+
+    /// A volume key went up while a hold of both runs or ends.
+    fn combo_release(&mut self, combo: Combo) -> Option<ButtonEvent> {
+        let both_up = !self.volume_held();
+        if both_up {
+            self.combo = None;
+        }
+        match combo {
+            Combo::Holding { .. } => {
+                if !both_up {
+                    self.combo = Some(Combo::Cancelled);
+                }
+                Some(ButtonEvent::Reset(ResetHold::Cancelled))
+            }
+            Combo::Armed { .. } if both_up => Some(ButtonEvent::Reset(ResetHold::Released)),
+            Combo::Armed { .. } | Combo::Cancelled => None,
+        }
+    }
+
     /// Earliest instant at which `tick` has something to emit.
     pub fn deadline(&self) -> Option<Instant> {
+        let combo_at = match self.combo {
+            Some(Combo::Holding { since }) => Some(since + RESET_HOLD),
+            Some(Combo::Armed { at }) => Some(at + RESET_RELEASE_WITHIN),
+            _ => None,
+        };
         self.held
             .iter()
             .flat_map(|h| [h.next_repeat, h.long_at])
+            .chain([combo_at])
             .flatten()
             .min()
     }
 
     pub fn tick(&mut self, now: Instant) -> Vec<ButtonEvent> {
         let mut out = Vec::new();
+        match self.combo {
+            Some(Combo::Holding { since }) if now >= since + RESET_HOLD => {
+                let at = since + RESET_HOLD;
+                self.combo = Some(Combo::Armed { at });
+                out.push(ButtonEvent::Reset(ResetHold::Armed));
+            }
+            Some(Combo::Armed { at }) if now >= at + RESET_RELEASE_WITHIN => {
+                self.combo = Some(Combo::Cancelled);
+                out.push(ButtonEvent::Reset(ResetHold::Cancelled));
+            }
+            _ => {}
+        }
         for h in &mut self.held {
             if let Some(at) = h.next_repeat
                 && now >= at
@@ -405,8 +514,8 @@ mod tests {
         assert_eq!(k.deadline(), Some(t0 + ms(400)));
         // A repeat for a key we never saw pressed counts as a press.
         assert_eq!(
-            k.key(Button::VolumeUp, 2, t0),
-            Some(ButtonEvent::Press(Button::VolumeUp))
+            k.key(Button::Action, 2, t0),
+            Some(ButtonEvent::Press(Button::Action))
         );
     }
 
@@ -455,6 +564,140 @@ mod tests {
         k.key(Button::Action, 1, t0);
         k.key(Button::Action, 0, t0 + ms(300));
         assert!(k.tick(t0 + ms(3000)).is_empty());
+    }
+
+    fn reset(step: ResetHold) -> Option<ButtonEvent> {
+        Some(ButtonEvent::Reset(step))
+    }
+
+    #[test]
+    fn both_volume_keys_held_ten_seconds_reset_once_both_are_up() {
+        let t0 = Instant::now();
+        let mut k = KeyTracker::new();
+        assert_eq!(
+            k.key(Button::VolumeDown, 1, t0),
+            Some(ButtonEvent::Press(Button::VolumeDown))
+        );
+        // The second key sends no press: it starts the hold, and neither
+        // key repeats.
+        assert_eq!(
+            k.key(Button::VolumeUp, 1, t0 + ms(100)),
+            reset(ResetHold::Started)
+        );
+        assert_eq!(k.deadline(), Some(t0 + ms(100) + RESET_HOLD));
+        assert!(k.tick(t0 + ms(5000)).is_empty());
+        assert_eq!(
+            k.tick(t0 + ms(100) + RESET_HOLD),
+            vec![ButtonEvent::Reset(ResetHold::Armed)]
+        );
+        assert!(k.tick(t0 + ms(30_000)).is_empty());
+        // A restart with a volume key down would start the bootloader's
+        // fastboot or recovery: the reset waits for both.
+        assert_eq!(k.key(Button::VolumeUp, 0, t0 + ms(31_000)), None);
+        assert_eq!(
+            k.key(Button::VolumeDown, 0, t0 + ms(31_500)),
+            reset(ResetHold::Released)
+        );
+        assert_eq!(k.deadline(), None);
+        // Afterwards the keys work as before.
+        assert_eq!(
+            k.key(Button::VolumeUp, 1, t0 + ms(70_000)),
+            Some(ButtonEvent::Press(Button::VolumeUp))
+        );
+        assert_eq!(k.deadline(), Some(t0 + ms(70_400)));
+    }
+
+    #[test]
+    fn releasing_a_volume_key_early_cancels_the_reset() {
+        let t0 = Instant::now();
+        let mut k = KeyTracker::new();
+        k.key(Button::VolumeUp, 1, t0);
+        assert_eq!(k.key(Button::VolumeDown, 1, t0), reset(ResetHold::Started));
+        assert_eq!(
+            k.key(Button::VolumeDown, 0, t0 + ms(9_900)),
+            reset(ResetHold::Cancelled)
+        );
+        // The key still held stays silent until it is released.
+        assert_eq!(k.deadline(), None);
+        assert!(k.tick(t0 + ms(20_000)).is_empty());
+        assert_eq!(k.key(Button::VolumeUp, 0, t0 + ms(21_000)), None);
+        assert_eq!(k.deadline(), None);
+        assert_eq!(
+            k.key(Button::VolumeUp, 1, t0 + ms(22_000)),
+            Some(ButtonEvent::Press(Button::VolumeUp))
+        );
+    }
+
+    #[test]
+    fn pressing_the_released_key_again_starts_a_new_hold() {
+        let t0 = Instant::now();
+        let mut k = KeyTracker::new();
+        k.key(Button::VolumeUp, 1, t0);
+        k.key(Button::VolumeDown, 1, t0);
+        assert_eq!(
+            k.key(Button::VolumeDown, 0, t0 + ms(3_000)),
+            reset(ResetHold::Cancelled)
+        );
+        assert_eq!(
+            k.key(Button::VolumeDown, 1, t0 + ms(4_000)),
+            reset(ResetHold::Started)
+        );
+        assert_eq!(k.deadline(), Some(t0 + ms(4_000) + RESET_HOLD));
+    }
+
+    #[test]
+    fn an_armed_hold_stays_armed_until_both_keys_are_up() {
+        let t0 = Instant::now();
+        let mut k = KeyTracker::new();
+        k.key(Button::VolumeUp, 1, t0);
+        k.key(Button::VolumeDown, 1, t0);
+        k.tick(t0 + RESET_HOLD);
+        assert_eq!(k.key(Button::VolumeDown, 0, t0 + ms(11_000)), None);
+        // Pressed again: neither a new hold nor a volume step.
+        assert_eq!(k.key(Button::VolumeDown, 1, t0 + ms(11_500)), None);
+        assert_eq!(k.deadline(), Some(t0 + RESET_HOLD + RESET_RELEASE_WITHIN));
+        assert_eq!(k.key(Button::VolumeDown, 0, t0 + ms(12_000)), None);
+        assert_eq!(
+            k.key(Button::VolumeUp, 0, t0 + ms(12_100)),
+            reset(ResetHold::Released)
+        );
+    }
+
+    #[test]
+    fn an_armed_hold_not_released_within_a_minute_is_cancelled() {
+        let t0 = Instant::now();
+        let mut k = KeyTracker::new();
+        k.key(Button::VolumeUp, 1, t0);
+        k.key(Button::VolumeDown, 1, t0);
+        k.tick(t0 + RESET_HOLD);
+        assert_eq!(k.deadline(), Some(t0 + RESET_HOLD + RESET_RELEASE_WITHIN));
+        assert!(k.tick(t0 + ms(69_999)).is_empty());
+        assert_eq!(
+            k.tick(t0 + RESET_HOLD + RESET_RELEASE_WITHIN),
+            vec![ButtonEvent::Reset(ResetHold::Cancelled)]
+        );
+        assert_eq!(k.deadline(), None);
+        // Releasing them afterwards resets nothing.
+        assert_eq!(k.key(Button::VolumeUp, 0, t0 + ms(80_000)), None);
+        assert_eq!(k.key(Button::VolumeDown, 0, t0 + ms(80_100)), None);
+    }
+
+    #[test]
+    fn other_buttons_during_the_hold_work_as_before() {
+        let t0 = Instant::now();
+        let mut k = KeyTracker::new();
+        k.key(Button::VolumeUp, 1, t0);
+        k.key(Button::VolumeDown, 1, t0);
+        assert_eq!(
+            k.key(Button::Action, 1, t0 + ms(1_000)),
+            Some(ButtonEvent::Press(Button::Action))
+        );
+        assert_eq!(k.deadline(), Some(t0 + ms(3_000)));
+        assert_eq!(
+            k.key(Button::Action, 0, t0 + ms(1_200)),
+            Some(ButtonEvent::Release(Button::Action))
+        );
+        assert_eq!(k.deadline(), Some(t0 + RESET_HOLD));
     }
 
     #[test]

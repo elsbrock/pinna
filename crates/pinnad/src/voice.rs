@@ -26,7 +26,7 @@ use pinna_esphome::{
     TimerEventType, VoiceEventType, WakeWordAudio,
 };
 use pinna_hal::anim::Effect;
-use pinna_hal::buttons::{Button, ButtonEvent};
+use pinna_hal::buttons::{Button, ButtonEvent, ResetHold};
 use pinna_hal::led::Rgb;
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -661,6 +661,9 @@ enum PlaybackKind {
 
 /// Two presses of the same button within this window form a double press.
 const DOUBLE_PRESS: Duration = Duration::from_millis(400);
+/// The release-now tone of a reset at the device sounds at least this loud
+/// (0..=100), however low the volume is (ADR 0050).
+const RESET_TONE_FLOOR: u8 = 40;
 /// Wakes and near misses kept for the dashboard.
 const RECENT_WAKES: usize = 20;
 
@@ -3186,7 +3189,60 @@ impl Brain {
                 self.apply_mute().await;
             }
             ButtonEvent::LongPress(b) => tracing::info!("long press: {b:?}"),
+            ButtonEvent::Reset(step) => self.reset_hold(step).await,
             _ => {}
+        }
+    }
+
+    /// Volume Up and Volume Down held together reset the satellite once both
+    /// are released (ADR 0050). Whatever else runs, the ring shows the hold.
+    async fn reset_hold(&mut self, step: ResetHold) {
+        match step {
+            ResetHold::Started => {
+                tracing::warn!(
+                    "Volume Up and Volume Down held: after 10 seconds, releasing them resets this satellite"
+                );
+                let now = Instant::now();
+                self.leds
+                    .send_modify(|s| s.reset = Some(leds::ResetRing::Holding(now)));
+            }
+            ResetHold::Armed => {
+                tracing::warn!(
+                    "factory reset at the device: releasing both volume keys resets now"
+                );
+                match self.speaker.clone() {
+                    Some(speaker) => {
+                        tokio::spawn(async move {
+                            // Beside whatever plays, and heard at volume 0 too.
+                            let tone = tone::beep(880.0, 250, 0.4);
+                            if let Err(e) = speaker.play_pcm_floor(tone, RESET_TONE_FLOOR).await {
+                                tracing::warn!(
+                                    "factory reset at the device: the tone didn't play: {e}"
+                                );
+                            }
+                        });
+                    }
+                    None => tracing::info!("factory reset at the device: no speaker for the tone"),
+                }
+            }
+            ResetHold::Cancelled => {
+                tracing::info!("factory reset at the device cancelled");
+                self.leds.send_modify(|s| s.reset = None);
+            }
+            ResetHold::Released => {
+                tracing::warn!("factory reset at the device: both volume keys released");
+                self.leds
+                    .send_modify(|s| s.reset = Some(leds::ResetRing::Restarting));
+                let reset = match self.opts.updates.clone() {
+                    Some(updates) => updates.factory_reset().await,
+                    None => Err(anyhow::anyhow!("this pinnad can't reset the satellite")),
+                };
+                if let Err(e) = reset {
+                    tracing::error!("factory reset at the device failed: {e:#}");
+                    self.leds.send_modify(|s| s.reset = None);
+                    self.overlay(Effect::Error);
+                }
+            }
         }
     }
 

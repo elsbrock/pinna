@@ -2913,3 +2913,67 @@ async fn a_new_ring_replaces_the_ended_call() {
     assert!(snapshot.call_end.is_none());
     assert!(d.brain.call_end.is_none());
 }
+
+/// A device whose resets go to a marker in its temp dir, restarting with
+/// `reboot` (ADR 0050).
+fn with_reset(d: &mut Device, reboot: &str) -> std::path::PathBuf {
+    let dir = d._dir.path().to_path_buf();
+    std::fs::create_dir_all(dir.join("run")).unwrap();
+    d.brain.opts.updates = Some(Arc::new(crate::updates::Updater::new(
+        crate::updates::UpdaterPaths {
+            run_dir: dir.join("run"),
+            reboot: vec![reboot.into()],
+            reset_mark: dir.join("factory-reset"),
+            ..Default::default()
+        },
+    )));
+    dir
+}
+
+fn reset_hold(step: ResetHold) -> Input {
+    Input::Button(ButtonEvent::Reset(step))
+}
+
+#[tokio::test]
+async fn both_volume_keys_held_and_released_reset_the_satellite() {
+    let mut d = Device::new();
+    let dir = with_reset(&mut d, "true");
+    let mark = dir.join("factory-reset");
+    d.brain.handle(reset_hold(ResetHold::Started)).await;
+    assert!(matches!(
+        d.brain.leds.borrow().reset,
+        Some(leds::ResetRing::Holding(_))
+    ));
+    d.brain.handle(reset_hold(ResetHold::Cancelled)).await;
+    assert_eq!(d.brain.leds.borrow().reset, None);
+    assert!(!mark.exists());
+
+    d.brain.handle(reset_hold(ResetHold::Started)).await;
+    d.brain.handle(reset_hold(ResetHold::Armed)).await;
+    assert!(!mark.exists(), "the reset waits for the keys to be up");
+    d.brain.handle(reset_hold(ResetHold::Released)).await;
+    assert!(mark.exists());
+    assert_eq!(
+        d.brain.leds.borrow().reset,
+        Some(leds::ResetRing::Restarting)
+    );
+    let reason = std::fs::read_to_string(dir.join("run/reboot-reason")).unwrap();
+    assert_eq!(reason.trim(), "factory-reset");
+    // Home Assistant hears nothing of the hold.
+    d.expect(&[]);
+}
+
+#[tokio::test]
+async fn a_reset_at_the_device_that_cant_restart_shows_the_error() {
+    let mut d = Device::new();
+    let dir = with_reset(&mut d, "false");
+    d.brain.handle(reset_hold(ResetHold::Started)).await;
+    d.brain.handle(reset_hold(ResetHold::Armed)).await;
+    d.brain.handle(reset_hold(ResetHold::Released)).await;
+    assert!(!dir.join("factory-reset").exists());
+    assert_eq!(d.brain.leds.borrow().reset, None);
+    assert!(matches!(
+        d.brain.leds.borrow().overlay,
+        Some((Effect::Error, _))
+    ));
+}

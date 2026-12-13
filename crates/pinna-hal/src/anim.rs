@@ -1,5 +1,6 @@
 //! Time-based LED effects as pure functions of elapsed time.
 
+use crate::buttons::RESET_HOLD;
 use crate::led::{FRONT_CENTRE, Frame, RING_PIXELS, Rgb};
 use std::f32::consts::{PI, TAU};
 use std::time::Duration;
@@ -38,6 +39,9 @@ pub const CONFIRM: Rgb = Rgb::new(255, 255, 255);
 /// The setup hotspot runs (ADR 0028): white too, but an arc that holds still
 /// where Confirm circles.
 pub const SETUP: Rgb = Rgb::new(255, 255, 255);
+/// Both volume keys are held to reset the satellite (ADR 0050): white, filling
+/// the ring where no other state does. Placeholder, settled by eye on the device.
+pub const RESET: Rgb = Rgb::new(255, 255, 255);
 /// The setup arc's pixels either side of the front centre.
 const SETUP_HALF_ARC: usize = 2;
 /// One breath of the setup arc, in seconds.
@@ -137,6 +141,9 @@ pub enum Effect {
     /// In a call (ADR 0037): the microphone is open, so the whole ring glows
     /// in the Listening colour, steadily and dimmed.
     InCall,
+    /// Both volume keys are held (ADR 0050): a white arc fills the ring over
+    /// [`RESET_HOLD`], then the whole ring stays white until they are released.
+    ResetHold,
     Boot,
     /// Music: band levels 0.0..=1.0, bass first, one band per pixel.
     Equalizer([f32; RING_PIXELS]),
@@ -276,6 +283,14 @@ pub fn render(effect: Effect, t: Duration) -> Frame {
         }
         Effect::Calling => spin(CALL, t, 3.0, 4.0),
         Effect::InCall => solid(LISTENING.scaled(CALL_LISTENING_LEVEL)),
+        Effect::ResetHold => {
+            let filled = t.as_secs_f32() / RESET_HOLD.as_secs_f32();
+            if filled >= 1.0 {
+                solid(RESET)
+            } else {
+                arc(RESET, filled)
+            }
+        }
         Effect::Pairing => {
             let a = spin(PAIRING, t, 2.4, 4.0);
             let b = spin(PAIRING, t + Duration::from_secs_f32(1.2), 2.4, 4.0);
@@ -410,6 +425,21 @@ mod tests {
         assert!(!Effect::ConfirmRecording.is_finished(Duration::from_secs(600)));
         assert_eq!(render(Effect::ConfirmRecording, ms(250))[1], LISTENING);
         assert_eq!(f, render(Effect::ConfirmRecording, ms(3000)));
+    }
+
+    #[test]
+    fn reset_hold_fills_white_then_holds_the_whole_ring() {
+        let start = render(Effect::ResetHold, Duration::ZERO);
+        assert!(start.iter().all(|p| *p == RESET.scaled(0.04)), "{start:?}");
+        let half = render(Effect::ResetHold, RESET_HOLD / 2);
+        let lit: Vec<usize> = (0..RING_PIXELS).filter(|&i| half[i] == RESET).collect();
+        assert_eq!(lit, (0..RING_PIXELS / 2).collect::<Vec<_>>(), "{half:?}");
+        assert_eq!(render(Effect::ResetHold, RESET_HOLD), [RESET; RING_PIXELS]);
+        assert_eq!(
+            render(Effect::ResetHold, RESET_HOLD * 6),
+            [RESET; RING_PIXELS]
+        );
+        assert!(!Effect::ResetHold.is_finished(RESET_HOLD * 6));
     }
 
     #[test]

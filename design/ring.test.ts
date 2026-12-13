@@ -3,7 +3,15 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { EQUALIZER, LED, RING_PIXELS, pixelAngle, ringFrame, type Frame } from "./ring.ts";
+import {
+  EQUALIZER,
+  LED,
+  RESET_HOLD_MS,
+  RING_PIXELS,
+  pixelAngle,
+  ringFrame,
+  type Frame,
+} from "./ring.ts";
 
 const lit = (f: Frame) => f.filter((p) => p.c !== null && p.level > 0).length;
 const full = (f: Frame, i: number, c: readonly number[]) => f[i].c === c && f[i].level === 1;
@@ -124,6 +132,17 @@ test("confirm-recording circles one head in the listening colour", () => {
   assert.deepEqual(heads, [0]);
   assert.ok(full(ringFrame("confirm-recording", 250), 1, LED.listening));
   assert.deepEqual(ringFrame("confirm-recording", 3000), f);
+});
+
+test("reset hold fills white, then holds the whole ring", () => {
+  const start = ringFrame("reset-hold", 0);
+  assert.ok(start.every((p) => p.c === LED.reset && p.level === 0.04));
+  const half = ringFrame("reset-hold", RESET_HOLD_MS / 2);
+  const arc = half.flatMap((p, i) => (full(half, i, LED.reset) ? [i] : []));
+  assert.deepEqual(arc, [0, 1, 2, 3, 4, 5]);
+  const done = ringFrame("reset-hold", RESET_HOLD_MS);
+  assert.ok(done.every((_, i) => full(done, i, LED.reset)));
+  assert.deepEqual(ringFrame("reset-hold", RESET_HOLD_MS * 6), done);
 });
 
 test("setup breathes a still white arc at the front", () => {

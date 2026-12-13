@@ -23,6 +23,7 @@ export const LED = {
   pairing: [0, 90, 255],
   confirm: [255, 255, 255],
   setup: [255, 255, 255],
+  reset: [255, 255, 255],
   call: [255, 80, 200],
 } as const satisfies Record<string, Rgb>;
 
@@ -52,7 +53,8 @@ export type Effect =
   | "baby-lost"
   | "call-ringing"
   | "calling"
-  | "in-call";
+  | "in-call"
+  | "reset-hold";
 
 /** Music equalizer, bass to treble. */
 export const EQUALIZER: readonly Rgb[] = [
@@ -63,6 +65,9 @@ export const EQUALIZER: readonly Rgb[] = [
   [40, 215, 215],
   [70, 120, 255],
 ];
+
+/** Both volume keys held this long reset the satellite (anim.rs RESET_HOLD). */
+export const RESET_HOLD_MS = 10_000;
 
 /** Effects with a natural end, in ms; the rest run until replaced. */
 export const EFFECT_DURATION_MS = {
@@ -231,6 +236,10 @@ export function ringFrame(effect: Effect, tMs: number, value?: number | readonly
       return spin(LED.call, t, 3, 4);
     case "in-call":
       return solid(LED.listening, 0.4);
+    case "reset-hold":
+      // Both volume keys held (ADR 0050): a white arc fills the ring over
+      // 10 s, then the whole ring stays white until they are released.
+      return tMs >= RESET_HOLD_MS ? solid(LED.reset, 1) : arc(LED.reset, tMs / RESET_HOLD_MS);
     default:
       return dark();
   }
@@ -270,4 +279,5 @@ export const STILL_MS: Partial<Record<Effect, number>> = {
   notification: 1500,
   boot: 300,
   setup: 2000,
+  "reset-hold": 6000,
 };
