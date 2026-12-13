@@ -227,6 +227,33 @@ where
     }
 }
 
+/// The "Audio output" select, as stored in settings.toml (ADR 0004).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AudioOutputChoice {
+    #[default]
+    Automatic,
+    Speaker,
+    Aux,
+}
+
+impl AudioOutputChoice {
+    pub const ALL: [AudioOutputChoice; 3] = [Self::Automatic, Self::Speaker, Self::Aux];
+
+    /// The name Home Assistant's select shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Automatic => pinna_esphome::OUTPUT_AUTOMATIC,
+            Self::Speaker => pinna_esphome::OUTPUT_SPEAKER,
+            Self::Aux => pinna_esphome::OUTPUT_AUX,
+        }
+    }
+
+    pub fn from_label(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.label() == s)
+    }
+}
+
 fn lenient_mode<'de, D>(deserializer: D) -> Result<Mode, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -338,6 +365,10 @@ pub struct Settings {
     /// The timer alarm's sound (ADR 0007). `None`: beeps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timer_alarm_sound: Option<TimerAlarmSound>,
+    /// Where the sound plays on a satellite with a 3.5 mm jack (ADR 0004).
+    /// `None`: automatic.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_output: Option<AudioOutputChoice>,
     /// What a press of Action does with nothing on the ring to act on
     /// (ADR 0048). `None`: a request.
     #[serde(
@@ -405,6 +436,7 @@ impl Default for Settings {
             include_in_statistics: None,
             wake_sound_tone: None,
             timer_alarm_sound: None,
+            audio_output: None,
             action_press: None,
             action_press_prompt: None,
             action_double_press: None,
@@ -454,6 +486,10 @@ impl Settings {
 
     pub fn timer_alarm_sound(&self) -> TimerAlarmSound {
         self.timer_alarm_sound.unwrap_or_default()
+    }
+
+    pub fn audio_output(&self) -> AudioOutputChoice {
+        self.audio_output.unwrap_or_default()
     }
 
     /// What `gesture` does (ADR 0048). `grouped`: the satellite is in a
@@ -848,6 +884,7 @@ mod tests {
         assert_eq!(s, Settings::default());
         assert_eq!(s.wake_sound_tone(), WakeSoundTone::Soft);
         assert_eq!(s.timer_alarm_sound(), TimerAlarmSound::Beeps);
+        assert_eq!(s.audio_output(), AudioOutputChoice::Automatic);
         // Never chosen: the key is left out, so the pinnad.toml word applies.
         store.save(&s);
         assert!(
@@ -910,6 +947,7 @@ mod tests {
                 && !text.contains("include_in_statistics")
                 && !text.contains("wake_sound_tone")
                 && !text.contains("timer_alarm_sound")
+                && !text.contains("audio_output")
                 && !text.contains("baby_monitor")
         );
         assert!(rolled_back.group_messages());
@@ -929,6 +967,7 @@ mod tests {
             include_in_statistics: Some(false),
             wake_sound_tone: Some(WakeSoundTone::Low),
             timer_alarm_sound: Some(TimerAlarmSound::Bell),
+            audio_output: Some(AudioOutputChoice::Aux),
             baby_monitor_sensitivity: Some(crate::monitor::noise::Sensitivity::High),
             ..Default::default()
         };
@@ -946,6 +985,7 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("wake_sound_tone = \"low\""), "{text}");
         assert!(text.contains("timer_alarm_sound = \"bell\""), "{text}");
+        assert!(text.contains("audio_output = \"aux\""), "{text}");
         assert!(
             text.contains("baby_monitor_sensitivity = \"high\""),
             "{text}"

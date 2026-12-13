@@ -25,6 +25,7 @@ mod metrics;
 mod mic;
 mod monitor;
 mod network;
+mod output;
 mod people;
 mod people_api;
 mod recording;
@@ -849,6 +850,10 @@ async fn main() -> Result<()> {
     } else {
         None
     };
+    // Where the sound plays on a satellite with a 3.5 mm jack (ADR 0004). Only
+    // the Echo's ALSA backend plays to the jack.
+    let aux_output = (hw.audio.aux_output && backend.as_ref().is_some_and(Backend::echo_dot_mixer))
+        .then(|| output::start(initial.audio_output(), pinna_hal::jack::watch()));
     let mut keywords = Vec::new();
     if backend.is_some() && cfg.wake.enabled {
         let loaded = catalogue.load(&active_wake);
@@ -881,6 +886,10 @@ async fn main() -> Result<()> {
         {
             s.options = vec![url.clone()];
         }
+    }
+    if aux_output.is_none() {
+        // The output select is only for a satellite with a 3.5 mm jack (ADR 0004).
+        dc.selects.retain(|s| s.object_id != "audio_output");
     }
     dc.encryption_key = identity::load_encryption_key(&cfg.esphome)?;
     // How the previous boot ended (ADR 0012), for the dashboard and the log.
@@ -967,6 +976,7 @@ async fn main() -> Result<()> {
         let echo_dot = b.echo_dot_mixer();
         let mut sc = SpeakerConfig::new(b);
         sc.initial_volume = initial.volume;
+        sc.aux_route = aux_output.as_ref().map(|o| o.aux.clone());
         sc.alsa_device = hw.audio.playback.device.into();
         sc.device_rate = hw.audio.playback.rate;
         sc.profile.codec = audio_codec(hw.audio.codec);
@@ -1482,7 +1492,8 @@ async fn main() -> Result<()> {
             timers_file: cli.settings.with_file_name("timers.toml"),
         },
     )
-    .with_arbitration(claims);
+    .with_arbitration(claims)
+    .with_audio_output(aux_output);
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .context("listening for SIGTERM")?;
     // systemd stops pinnad with SIGTERM. Both signals end the baby monitor's

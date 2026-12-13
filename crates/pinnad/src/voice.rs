@@ -35,8 +35,10 @@ use crate::group::arbiter::{Arbiter, Step};
 use crate::group::claim::{self, Claim};
 use crate::group::claims::Sink;
 use crate::leds::{self, LedState, LightEffect};
+use crate::output;
 use crate::settings::{
-    ButtonAction, FILE_MODE, Gesture, Mode, Settings, TimerAlarmSound, WakeSoundTone,
+    AudioOutputChoice, ButtonAction, FILE_MODE, Gesture, Mode, Settings, TimerAlarmSound,
+    WakeSoundTone,
 };
 use crate::store::Store;
 use crate::wakewords::{Catalogue, KeywordSet};
@@ -461,6 +463,8 @@ pub struct SettingsPatch {
     pub include_in_statistics: Option<bool>,
     pub wake_sound_tone: Option<WakeSoundTone>,
     pub timer_alarm_sound: Option<TimerAlarmSound>,
+    /// Where the sound plays (ADR 0004). Refused without a 3.5 mm jack.
+    pub audio_output: Option<AudioOutputChoice>,
     /// What the Action button's gestures do (ADR 0048). Already checked: the
     /// action is allowed for the gesture, and a prompt follows
     /// `checks::question`. `None` keeps the gesture's question.
@@ -569,6 +573,9 @@ pub struct Snapshot {
     pub call: Option<crate::call::machine::View>,
     /// The call that ended within the last 10 seconds, while no other runs.
     pub call_end: Option<crate::call::Ended>,
+    /// Where the sound plays, on a satellite with a 3.5 mm jack (ADR 0004);
+    /// `None` without one.
+    pub audio_output: Option<output::Status>,
     /// Nothing runs that a reconnect or an enrollment would cut off: see
     /// `Brain::quiet`.
     pub quiet: bool,
@@ -622,6 +629,7 @@ impl Default for Snapshot {
             debugging: None,
             call: None,
             call_end: None,
+            audio_output: None,
             quiet: true,
         }
     }
@@ -923,6 +931,9 @@ pub struct Brain {
     call_last: Option<crate::call::machine::View>,
     call_end: Option<crate::call::Ended>,
     call_refusal: Option<crate::call::Refusal>,
+    /// Where the owner's audio output goes, on a satellite with a 3.5 mm jack
+    /// (ADR 0004); `None` without one.
+    audio_output: Option<output::Output>,
 }
 
 /// Held announcements kept at most. Another one drops the oldest.
@@ -1104,6 +1115,7 @@ impl Brain {
             call_last: None,
             call_end: None,
             call_refusal: None,
+            audio_output: None,
             opts,
         }
     }
@@ -1112,6 +1124,13 @@ impl Brain {
     pub fn with_arbitration(mut self, sink: Arc<dyn Sink>) -> Self {
         self.arbiter = Arbiter::new(sink.window());
         self.claims = Some(sink);
+        self
+    }
+
+    /// Where the owner's audio output goes (ADR 0004); `None` on a satellite
+    /// without a 3.5 mm jack.
+    pub fn with_audio_output(mut self, audio_output: Option<output::Output>) -> Self {
+        self.audio_output = audio_output;
         self
     }
 
@@ -1173,6 +1192,8 @@ impl Brain {
         let mut sent_hold = self.gesture_action(Gesture::Hold);
         let mut updates = self.opts.updates.as_ref().map(|u| u.subscribe());
         let mut baby_monitor = self.shared.baby_monitor.watch();
+        // The status follows the route's output and cable (ADR 0004).
+        let mut audio_output = self.audio_output.as_ref().map(|o| o.status.clone());
         // What Home Assistant's *Baby monitor* sensor was last told here; a
         // connect sends it again.
         let mut sent_baby_monitor = None;
@@ -1232,6 +1253,12 @@ impl Brain {
                         None => std::future::pending().await,
                     }
                 } => self.update_media_state(),
+                Some(()) = async {
+                    match &mut audio_output {
+                        Some(rx) => rx.changed().await.ok(),
+                        None => std::future::pending().await,
+                    }
+                } => {}
             }
             let media = (self.media_state, self.media_volume(), self.media_muted());
             if media != sent_media {
@@ -1737,6 +1764,7 @@ impl Brain {
                 .call_end
                 .clone()
                 .filter(|e| self.call.view().is_none() && e.at.elapsed() < crate::call::END_SHOWN),
+            audio_output: self.audio_output.as_ref().map(|o| *o.status.borrow()),
             quiet: self.quiet(),
             airplay: self.airplay_report.borrow().clone(),
             sendspin: self.sendspin_report.borrow().clone(),
@@ -1888,6 +1916,33 @@ impl Brain {
         self.send(DeviceEvent::SelectState {
             object_id: "timer_alarm_sound".into(),
             state: self.settings.timer_alarm_sound().label().to_owned(),
+        })
+        .await;
+    }
+
+    /// The "Audio output" select (ADR 0004). The route applies a choice on
+    /// its own task, so this waits for it: the answer then shows the output
+    /// that plays.
+    async fn set_audio_output(&mut self, choice: AudioOutputChoice) {
+        self.settings.audio_output = Some(choice);
+        if let Some(output) = self.audio_output.as_mut() {
+            output.choice.send_replace(choice);
+            let _ = output
+                .status
+                .wait_for(|s| s.aux == output::route(choice, s.cable))
+                .await;
+        }
+        self.send_audio_output().await;
+    }
+
+    /// The "Audio output" select, where the satellite has a 3.5 mm jack.
+    async fn send_audio_output(&self) {
+        if self.audio_output.is_none() {
+            return;
+        }
+        self.send(DeviceEvent::SelectState {
+            object_id: "audio_output".into(),
+            state: self.settings.audio_output().label().to_owned(),
         })
         .await;
     }
@@ -2273,6 +2328,7 @@ impl Brain {
                 self.send_install_window().await;
                 self.send_wake_sound_tone().await;
                 self.send_timer_alarm_sound().await;
+                self.send_audio_output().await;
                 self.send_gestures().await;
                 self.send_baby_monitor().await;
                 self.send_baby_monitor_sensitivity().await;
@@ -2539,6 +2595,17 @@ impl Brain {
                         }
                     }
                     None => self.send_timer_alarm_sound().await,
+                }
+            }
+            HaCommand::Select { object_id, state } if object_id == "audio_output" => {
+                match AudioOutputChoice::from_label(&state) {
+                    Some(choice) => {
+                        self.set_audio_output(choice).await;
+                        if let Err(e) = self.store.try_save(&self.settings) {
+                            tracing::warn!("saving the settings: {e}");
+                        }
+                    }
+                    None => self.send_audio_output().await,
                 }
             }
             HaCommand::TimeOfDay {
@@ -2958,6 +3025,9 @@ impl Brain {
         }
         if let Some(sound) = patch.timer_alarm_sound {
             self.set_timer_alarm_sound(sound).await;
+        }
+        if let Some(choice) = patch.audio_output {
+            self.set_audio_output(choice).await;
         }
         for (gesture, action, prompt) in patch.action_gestures {
             self.set_gesture(gesture, action, prompt).await;

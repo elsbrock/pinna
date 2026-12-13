@@ -424,6 +424,13 @@ fn render(info: &Info, started: Instant, s: &Snapshot, reminders: Option<&Remind
             include_in_statistics: s.settings.include_in_statistics(),
             wake_sound_tone: proto_wake_sound_tone(s.settings.wake_sound_tone()).into(),
             timer_alarm_sound: proto_timer_alarm_sound(s.settings.timer_alarm_sound()).into(),
+            // Unset without a 3.5 mm jack, so the dashboard shows no choice there (ADR 0004).
+            audio_output: s
+                .audio_output
+                .map_or(pinna_api::AudioOutput::AUDIO_OUTPUT_UNSPECIFIED, |_| {
+                    proto_audio_output(s.settings.audio_output())
+                })
+                .into(),
             action_press: MessageField::some(proto_gesture(s, Gesture::Press)),
             action_double_press: MessageField::some(proto_gesture(s, Gesture::DoublePress)),
             action_hold: MessageField::some(proto_gesture(s, Gesture::Hold)),
@@ -461,6 +468,13 @@ fn render(info: &Info, started: Instant, s: &Snapshot, reminders: Option<&Remind
             })
         }),
         baby_monitor: MessageField::some(crate::monitor::render(&s.baby_monitor)),
+        audio_output: s.audio_output.map_or_else(MessageField::none, |o| {
+            MessageField::some(pinna_api::AudioOutputStatus {
+                aux: o.aux,
+                cable: o.cable,
+                ..Default::default()
+            })
+        }),
         call: match (&s.call, &s.call_end) {
             (Some(v), _) => MessageField::some(call_view(v, now)),
             (None, Some(e)) => MessageField::some(call_end_view(e, now)),
@@ -538,6 +552,15 @@ fn proto_timer_alarm_sound(s: crate::settings::TimerAlarmSound) -> pinna_api::Ti
         Sound::Beeps => pinna_api::TimerAlarmSound::TIMER_ALARM_SOUND_BEEPS,
         Sound::Chimes => pinna_api::TimerAlarmSound::TIMER_ALARM_SOUND_CHIMES,
         Sound::Bell => pinna_api::TimerAlarmSound::TIMER_ALARM_SOUND_BELL,
+    }
+}
+
+fn proto_audio_output(c: crate::settings::AudioOutputChoice) -> pinna_api::AudioOutput {
+    use crate::settings::AudioOutputChoice as Choice;
+    match c {
+        Choice::Automatic => pinna_api::AudioOutput::AUDIO_OUTPUT_AUTOMATIC,
+        Choice::Speaker => pinna_api::AudioOutput::AUDIO_OUTPUT_SPEAKER,
+        Choice::Aux => pinna_api::AudioOutput::AUDIO_OUTPUT_AUX,
     }
 }
 
@@ -1087,6 +1110,28 @@ impl DeviceService for DeviceApi {
                 ));
             }
         };
+        let audio_output = match request.audio_output.map(|o| o.as_known()) {
+            None => None,
+            Some(Some(pinna_api::AudioOutput::AUDIO_OUTPUT_AUTOMATIC)) => {
+                Some(crate::settings::AudioOutputChoice::Automatic)
+            }
+            Some(Some(pinna_api::AudioOutput::AUDIO_OUTPUT_SPEAKER)) => {
+                Some(crate::settings::AudioOutputChoice::Speaker)
+            }
+            Some(Some(pinna_api::AudioOutput::AUDIO_OUTPUT_AUX)) => {
+                Some(crate::settings::AudioOutputChoice::Aux)
+            }
+            Some(_) => {
+                return Err(ConnectError::invalid_argument(
+                    "Choose automatic, the built-in speaker or AUX for Audio output.",
+                ));
+            }
+        };
+        if audio_output.is_some() && self.status.borrow().audio_output.is_none() {
+            return Err(ConnectError::failed_precondition(
+                "This satellite has no 3.5 mm jack, so there is no audio output to choose.",
+            ));
+        }
         let timer_alarm_sound = match request.timer_alarm_sound.map(|s| s.as_known()) {
             None => None,
             Some(Some(pinna_api::TimerAlarmSound::TIMER_ALARM_SOUND_BEEPS)) => {
@@ -1184,6 +1229,7 @@ impl DeviceService for DeviceApi {
             include_in_statistics: request.include_in_statistics,
             wake_sound_tone,
             timer_alarm_sound,
+            audio_output,
             action_gestures,
             baby_monitor_sensitivity,
         };
@@ -3529,6 +3575,34 @@ mod tests {
         })
         .await
         .unwrap_err();
+        assert_eq!(err.code, connectrpc::ErrorCode::InvalidArgument);
+    }
+
+    #[tokio::test]
+    async fn the_audio_output_is_unset_and_refused_without_a_jack() {
+        let (c, _inputs) = start_device().await;
+        let s = status(&c).await;
+        assert!(s.audio_output.into_option().is_none());
+        assert_eq!(
+            s.settings.into_option().unwrap().audio_output.as_known(),
+            Some(pinna_api::AudioOutput::AUDIO_OUTPUT_UNSPECIFIED)
+        );
+
+        let err = c
+            .update_settings(pinna_api::UpdateSettingsRequest {
+                audio_output: Some(pinna_api::AudioOutput::AUDIO_OUTPUT_AUX.into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, connectrpc::ErrorCode::FailedPrecondition);
+        let err = c
+            .update_settings(pinna_api::UpdateSettingsRequest {
+                audio_output: Some(pinna_api::AudioOutput::AUDIO_OUTPUT_UNSPECIFIED.into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
         assert_eq!(err.code, connectrpc::ErrorCode::InvalidArgument);
     }
 
