@@ -640,7 +640,21 @@ impl Updater {
         };
         write().with_context(|| format!("writing {}", mark.display()))?;
         tracing::warn!("factory reset requested: restarting");
-        self.reboot("factory-reset").await
+        let restarted = self.reboot("factory-reset").await;
+        if restarted.is_err() {
+            // Left behind, the marker would reset the satellite at whatever
+            // start comes next, with nobody at it (ADR 0050), and the reason
+            // would name a reset for that start.
+            let reason = self.paths.run_dir.join(pinna_bootctl::reboot::REASON_FILE);
+            let _ = std::fs::remove_file(reason);
+            match std::fs::remove_file(mark) {
+                Ok(()) => tracing::warn!("factory reset abandoned: the restart failed"),
+                Err(e) => {
+                    tracing::error!("the restart failed, and {} stays: {e}", mark.display())
+                }
+            }
+        }
+        restarted
     }
 
     /// Reboot, recording `reason` for the next boot's report (ADR 0012).

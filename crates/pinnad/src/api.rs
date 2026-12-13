@@ -4752,6 +4752,19 @@ mod tests {
         assert_eq!(reason.trim(), "factory-reset");
     }
 
+    /// A marker left behind would reset the satellite at whatever start comes
+    /// next, with nobody at it (ADR 0050).
+    #[tokio::test]
+    async fn a_factory_reset_whose_restart_fails_leaves_no_marker() {
+        let mut rig = Rig::new("reset-fails", "");
+        rig.paths.reboot = vec!["false".into()];
+        let err = rig.updater().factory_reset().await.unwrap_err();
+        assert!(format!("{err:#}").contains("exited"), "{err:#}");
+        assert!(!rig.paths.reset_mark.exists());
+        // Whatever restarts next isn't a factory reset.
+        assert!(!rig.paths.run_dir.join("reboot-reason").exists());
+    }
+
     /// A `pinnactl` whose check finds `version` on the channel and whose
     /// install prints its arguments.
     fn release_rig(name: &str, version: &str) -> Rig {
