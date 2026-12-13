@@ -15,6 +15,10 @@ its own with the same node names, chosen at run time, and its speaker plays
 at its PCM's 96 kHz. Everything below describes the MT8163 graph.
 Amended 2026-11-27: the speaker chain's high-pass corner is the board's, 40 Hz
 on the Echo (2nd gen), whose woofer the 150 Hz corner cut off.
+Amended 2026-12-13: on the MT8163 Echos the owner chooses where the speaker
+session plays: the built-in speaker, the 3.5 mm jack (AUX), or Automatic,
+which follows the jack. The echo canceller's reference there is the mean of
+both loopback lanes.
 
 ## Context
 
@@ -84,6 +88,45 @@ once, at start-up, and replies don't wait for the prepare. A failed open is
 retried every 5 s. An underrun restarts the PCM and so cycles the amp;
 aplay's underrun messages are logged as warnings.
 
+Both MT8163 Echos have a 3.5 mm jack (amended 2026-12-13, from michaelrdr's
+patch in discussion #7). The vendor device tree names GPIO26 as its contact,
+for an `accdet` driver that Linux lacks. Pinna's kernel turns the pin into a
+gpio-keys switch, `SW_HEADPHONE_INSERT`, high with a plug in: so the Biscuit
+kernel port documents it, and the patch's author checked both directions,
+during playback, on an Echo Dot (2nd gen) (discussion #7, 2026-12-03). The Echo (2nd gen) boots the same
+device tree; its jack is not checked yet. A kernel control, `Headphone Output
+Switch`, sends the DAC to the jack and keeps the speaker amplifier off through
+PCM start and resume. The kernel refuses to change it while the PCM is open.
+The board says which models have the jack (`Audio::aux_output`); the Echo Dot
+(5th gen) has none.
+
+- **The owner chooses the output** (`audio_output` in `settings.toml`): on the
+  dashboard, with Home Assistant's **Audio output** select, or by voice
+  (`set_audio_output`). *Automatic*, the default, plays on AUX while a cable is
+  in and on the built-in speaker otherwise, and on the built-in speaker when
+  the kernel has no jack switch. A kernel without the control refuses AUX:
+  the session fails to open and retries, rather than play on the speaker by
+  accident. *Built-in speaker* and *AUX* ignore the jack:
+  a cable can stay in a speaker that is switched off, and the owner or an
+  automation moves the sound by hand. The status reports the output that
+  plays and whether a cable is in.
+- **A change of output reopens the speaker session on the other route.**
+  pinnad closes the PCM, sets the control and opens it again, so playback
+  pauses for one open (the codec's prepare takes about 1.2 s) and the rest
+  plays on the new output. A plug change counts once the jack has held its
+  state for 1 s, so a cable that is half in doesn't cycle the amplifier, which
+  cracks at every power-up. On AUX the amplifier stays off and doesn't crack.
+- **AUX carries stereo at the flat codec profile**, without the speaker
+  chain's mono mix, high-pass, the tuning's pre-gain (+6 dB on the Echo Dot
+  (2nd gen)) and the extra gain above 70 %. The volume curve and
+  the limiter stay; the external speaker's own volume sets the rest.
+- **The echo canceller's reference on the MT8163 Echos is the mean of both
+  loopback lanes.** On the built-in speaker pinnad plays a mono mix, so both
+  lanes carry the same signal and nothing changes. On AUX they carry the two
+  channels, and an external speaker plays both. Not measured on a device yet:
+  how much the canceller removes from an external speaker, whose distance and
+  own delay it doesn't know, and how loud AUX is at a given volume.
+
 - **One stream: the average of all microphones, then one linear echo
   canceller** (amended 2026-11-24; until then: "beamform first, then mono echo
   cancellation", with LibreEcho's superdirective beamformer choosing its beam
@@ -108,7 +151,8 @@ aplay's underrun messages are logged as warnings.
     against 24.5 dB on the average.
 - **The canceller's reference is the loopback lane the speaker plays**, which
   the board names: lane 8 on both MT8163 Echos, whose speaker reproduces the
-  right channel only. On stereo music the best fixed linear filter (fitted
+  right channel only (amended 2026-12-13: the mean of both lanes on these
+  boards, for the jack, above). On stereo music the best fixed linear filter (fitted
   offline per frequency over the music, 2048-point frames) removes 12.5 dB
   (Echo Dot (2nd gen), volume 55) and 13.3 dB (Echo (2nd gen), volume 75)
   from lane 8's reference, 0.8 and 0.9 dB from lane 7's, and 3.6 and 4.5 dB
