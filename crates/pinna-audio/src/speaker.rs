@@ -86,8 +86,8 @@ fn chunk_mean_square(bytes: &[u8]) -> f32 {
 pub struct SpeakerConfig {
     pub backend: Backend,
     pub profile: SpeakerProfile,
-    /// Plug state for automatic output selection on the Echo Dot (2nd gen).
-    pub headphone_jack: Option<watch::Receiver<bool>>,
+    /// True while playback goes to the 3.5 mm jack (AUX) instead of the speaker (ADR 0004).
+    pub aux_route: Option<watch::Receiver<bool>>,
     pub mixer: MixerRunner,
     pub aplay_bin: String,
     /// ALSA playback device on the Echo Dot.
@@ -152,7 +152,7 @@ impl SpeakerConfig {
         SpeakerConfig {
             backend,
             profile: SpeakerProfile::default(),
-            headphone_jack: None,
+            aux_route: None,
             mixer: MixerRunner::default(),
             aplay_bin: "aplay".into(),
             alsa_device: "hw:0,23".into(),
@@ -1358,7 +1358,7 @@ impl Actor {
             self.publish_media();
             let headphone = self
                 .cfg
-                .headphone_jack
+                .aux_route
                 .as_ref()
                 .map_or(self.cfg.profile.headphone, |jack| *jack.borrow());
             if self
@@ -1452,7 +1452,7 @@ impl Actor {
 
             if self
                 .cfg
-                .headphone_jack
+                .aux_route
                 .as_ref()
                 .is_some_and(|jack| *jack.borrow() != headphone)
             {
@@ -2831,7 +2831,7 @@ mod tests {
     async fn aux_follows_the_jack_while_the_speaker_stays_available() {
         let (dir, mut cfg) = fake_echodot("aux-jack", "RUNNING");
         let (jack, plugged) = watch::channel(true);
-        cfg.headphone_jack = Some(plugged);
+        cfg.aux_route = Some(plugged);
         cfg.idle_timeout = None;
         let log = dir.join("log");
         let sp = Speaker::new(cfg);
