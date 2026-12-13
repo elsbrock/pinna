@@ -217,6 +217,7 @@ Request:
 | `action_hold` | [`ActionGesture`](#actiongesture) | Changes what holding the Action button does, under the rules of `action_press`, but `BUTTON_ACTION_SWITCH_MODE` and `BUTTON_ACTION_BABY_MONITOR` are allowed. With an action other than `BUTTON_ACTION_NOTHING`, a single press acts when the button is released. |
 | `baby_monitor_sensitivity` | optional [`BabyMonitorSensitivity`](#babymonitorsensitivity) | How loud a sound must be before the baby monitor sends it. `BABY_MONITOR_SENSITIVITY_UNSPECIFIED` fails with `invalid_argument`. |
 | `calls` | optional `bool` | False refuses calls from the other members of the satellite group, and ends a call that runs. |
+| `audio_output` | optional [`AudioOutput`](#audiooutput) | Where the satellite plays its sound. `AUDIO_OUTPUT_UNSPECIFIED` fails with `invalid_argument`, and every value fails with `failed_precondition` on a satellite without a 3.5 mm jack. When the output that plays changes, sound that plays stops for about a second and goes on at the new output. |
 
 Returns one field, `status`: [`Status`](#status).
 
@@ -2131,6 +2132,15 @@ Whether standalone mode can run, and how its last request ended.
 | `last_error_preset` | `string` | The preset of the connection that failed, one of the presets in `Assistant.presets`, such as `openrouter`. It is empty when `last_error` is. |
 | `last_error_unix_ms` | `uint64` | When the last request failed, in milliseconds since the Unix epoch. It is 0 when `last_error` is empty. |
 
+### AudioOutputStatus
+
+Where the satellite's sound goes now.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `aux` | `bool` | The sound goes to the 3.5 mm jack (AUX). False while it goes to the built-in speaker. |
+| `cable` | optional `bool` | A cable is plugged into the jack. It is unset when the satellite can't read the jack, and then Automatic plays on the built-in speaker. |
+
 ### BabyMonitor
 
 The baby monitor on this satellite. Someone at the satellite
@@ -3083,6 +3093,7 @@ Runtime settings, persisted on the satellite and shared with Home Assistant.
 | `action_hold` | [`ActionGesture`](#actiongesture) | What holding the Action button for 2 seconds does. Until it is set, it is `BUTTON_ACTION_BABY_MONITOR` on a satellite in standalone mode in a satellite group, and `BUTTON_ACTION_NOTHING` elsewhere. |
 | `baby_monitor_sensitivity` | [`BabyMonitorSensitivity`](#babymonitorsensitivity) | How loud a sound must be before the baby monitor sends it. It is `BABY_MONITOR_SENSITIVITY_MEDIUM` until it is set. |
 | `calls` | `bool` | The satellite takes calls from the other members of its satellite group: Home Assistant's "Calls" switch. It is on by default, and does nothing in Home Assistant mode or outside a group. |
+| `audio_output` | [`AudioOutput`](#audiooutput) | Where the satellite plays its sound. It is `AUDIO_OUTPUT_AUTOMATIC` until it is set, and `AUDIO_OUTPUT_UNSPECIFIED` on a satellite without a 3.5 mm jack, such as the Echo Dot (5th gen). |
 
 ### Slot
 
@@ -3171,6 +3182,7 @@ The state of the satellite.
 | `missed_reminders` | `uint32` | The missed reminders with words, which wait for someone to talk to the satellite or press Action. Missed alarms are not counted. 0 when none, and in Home Assistant mode, where reminders don't ring. |
 | `next_reminder` | [`NextReminder`](#nextreminder) | The reminder or alarm that comes due next in the satellite's time zone. Unset when none is set, and in Home Assistant mode. |
 | `call` | [`Call`](#call) | The call with another member of the satellite group. It is unset when there is none. The phase doesn't change during a call. |
+| `audio_output` | [`AudioOutputStatus`](#audiooutputstatus) | The output that plays and the 3.5 mm jack, as they are, not only as chosen with `Settings.audio_output`. It is unset on a satellite without a jack. |
 
 ### TimelineBatch
 
@@ -3392,6 +3404,17 @@ The slots of a standalone request.
 | `ASSISTANT_SLOT_STT` | Speech-to-text, which turns what you say into text. |
 | `ASSISTANT_SLOT_BRAIN` | The brain, which answers the text. |
 | `ASSISTANT_SLOT_TTS` | Text-to-speech, which speaks the answer. |
+
+### AudioOutput
+
+Where a satellite with a 3.5 mm jack plays its sound.
+
+| Value | Description |
+| --- | --- |
+| `AUDIO_OUTPUT_UNSPECIFIED` | Not set |
+| `AUDIO_OUTPUT_AUTOMATIC` | The jack while a cable is plugged in, otherwise the built-in speaker. |
+| `AUDIO_OUTPUT_SPEAKER` | The built-in speaker, even with a cable plugged in. |
+| `AUDIO_OUTPUT_AUX` | The jack (AUX), in stereo, even with no cable plugged in. The built-in speaker stays silent, so with no cable, or a speaker that is switched off, nothing is heard. |
 
 ### AudioSource
 

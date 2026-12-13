@@ -642,6 +642,20 @@ message Status {
   // The call with another member of the satellite group (ADR 0037). It is
   // unset when there is none. The phase doesn't change during a call.
   Call call = 39;
+  // The output that plays and the 3.5 mm jack, as they are, not only as
+  // chosen with `Settings.audio_output` (ADR 0004). It is unset on a satellite
+  // without a jack.
+  AudioOutputStatus audio_output = 40;
+}
+
+// Where the satellite's sound goes now.
+message AudioOutputStatus {
+  // The sound goes to the 3.5 mm jack (AUX). False while it goes to the
+  // built-in speaker.
+  bool aux = 1;
+  // A cable is plugged into the jack. It is unset when the satellite can't
+  // read the jack, and then Automatic plays on the built-in speaker.
+  optional bool cable = 2;
 }
 
 // The reminder or alarm that comes due next.
@@ -1176,6 +1190,23 @@ message Settings {
   // (ADR 0037): Home Assistant's "Calls" switch. It is on by default, and
   // does nothing in Home Assistant mode or outside a group.
   bool calls = 30;
+  // Where the satellite plays its sound (ADR 0004). It is
+  // `AUDIO_OUTPUT_AUTOMATIC` until it is set, and `AUDIO_OUTPUT_UNSPECIFIED` on
+  // a satellite without a 3.5 mm jack, such as the Echo Dot (5th gen).
+  AudioOutput audio_output = 31;
+}
+
+// Where a satellite with a 3.5 mm jack plays its sound (ADR 0004).
+enum AudioOutput {
+  AUDIO_OUTPUT_UNSPECIFIED = 0;
+  // The jack while a cable is plugged in, otherwise the built-in speaker.
+  AUDIO_OUTPUT_AUTOMATIC = 1;
+  // The built-in speaker, even with a cable plugged in.
+  AUDIO_OUTPUT_SPEAKER = 2;
+  // The jack (AUX), in stereo, even with no cable plugged in. The built-in
+  // speaker stays silent, so with no cable, or a speaker that is switched off,
+  // nothing is heard.
+  AUDIO_OUTPUT_AUX = 3;
 }
 
 // What one gesture of the Action button does (ADR 0048). A press acts on what
@@ -1483,6 +1514,11 @@ message UpdateSettingsRequest {
   // False refuses calls from the other members of the satellite group, and
   // ends a call that runs.
   optional bool calls = 31;
+  // Where the satellite plays its sound. `AUDIO_OUTPUT_UNSPECIFIED` fails with
+  // `invalid_argument`, and every value fails with `failed_precondition` on a
+  // satellite without a 3.5 mm jack. When the output that plays changes,
+  // sound that plays stops for about a second and goes on at the new output.
+  optional AudioOutput audio_output = 32;
 }
 
 // Only the fields that are set change.
