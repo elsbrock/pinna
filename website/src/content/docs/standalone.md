@@ -255,7 +255,9 @@ requests again as soon as it is connected.
 Select **Assistant**, then **Tools**.
 
 - **Pinna's tools** lists what a brain can do on the satellite: timers, the
-  time, the weather, the volume and the reply volume, the ring light, playing,
+  time, the weather, the volume and the reply volume, the
+  [audio output](/docs/audio/#play-through-the-35-mm-jack)
+  (`set_audio_output`, on a satellite with a 3.5 mm jack), the ring light, playing,
   pausing and stopping music and radio, clearing a notification, muting the
   microphones, switching back to Home Assistant mode (`switch_assistant`),
   saying which version runs, searching the web (`web_search`), checking for

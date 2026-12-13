@@ -120,6 +120,12 @@ On the devices:
 
 ## Known gaps
 
+- **The audio output choice hasn't run on a satellite yet.** An earlier
+  version that only followed the 3.5 mm jack moved the sound both ways on an
+  Echo Dot (2nd gen) while it played. The jack of the Echo (2nd gen) isn't
+  checked yet, and how well the echo canceller removes an external speaker's
+  sound isn't measured. See
+  [Play through the 3.5 mm jack](/docs/audio/#play-through-the-35-mm-jack).
 - **The microphone stream hasn't run on a satellite yet.** On an Echo
   (2nd gen) or an Echo Dot (2nd gen), it averages the seven microphones and
   cancels the satellite's own sound. On recordings from

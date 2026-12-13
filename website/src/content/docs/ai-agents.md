@@ -47,8 +47,8 @@ An agent reaches the satellite as an MCP server:
 2. Under **Pinna as an MCP server**, select **Copy** next to the address.
 3. Enter the address in the agent's MCP settings.
 
-The agent can then set timers, play a stream, speak a text, change the volume
-and the light, mute the microphones, switch the satellite back to Home
+The agent can then set timers, play a stream, speak a text, change the volume,
+the audio output and the light, mute the microphones, switch the satellite back to Home
 Assistant, read the satellite's status and which version it runs, and check
 for updates. It can't install an update or make the satellite listen, and it
 doesn't get the weather. It answers in standalone mode only. The list under it shows the agents that called.

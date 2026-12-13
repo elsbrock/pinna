@@ -40,9 +40,9 @@ microphones' native 16 kHz. It turns the microphones into the one stream that
 1. **The microphones, averaged.** It averages all seven microphones, after
    applying each microphone's factory calibration.
 2. **Echo cancellation.** It removes the satellite's own sound with a linear
-   echo canceller. As a reference, it uses the speaker's channel that the
-   microphone interface delivers alongside the microphones, so the two can't
-   drift apart. Many echo cancellers also mute the microphones while the
+   echo canceller. As a reference, it uses what the satellite plays, which
+   the microphone interface delivers alongside the microphones, so the two
+   can't drift apart. Many echo cancellers also mute the microphones while the
    satellite plays, which mutes you too. This one doesn't, so you can say the
    wake word over a reply or music: the reply stops, and music gets 20 dB
    quieter while you talk.
@@ -124,12 +124,51 @@ slower than it plays, the reply pauses in silence until enough audio is
 there, and then continues. Nothing is skipped. After each pause it waits for
 more audio before it continues, so a slow reply pauses less often.
 
+## Play through the 3.5 mm jack
+
+The Echo (2nd gen) and the Echo Dot (2nd gen) have a 3.5 mm audio output.
+Connect a speaker or an amplifier to it, and Pinna plays everything there:
+replies, chimes, timer alarms, and music from every source. The Echo Dot
+(5th gen) has no jack.
+
+To choose where the sound plays:
+
+1. On the [dashboard](/docs/dashboard/), select **Voice & sound**.
+2. Under **Sound**, choose an **Output**:
+   - **Automatic** plays on the jack while a cable is plugged in, and on the
+     built-in speaker otherwise. This is the default.
+   - **Built-in speaker** plays on the built-in speaker, even with a cable
+     plugged in.
+   - **AUX** plays on the jack, even with no cable plugged in.
+
+The line under **Output** says where the sound plays now, and whether a cable
+is plugged in.
+
+Home Assistant's **Audio output** select changes the same setting, and so
+does the `set_audio_output` tool, which the brain and
+[AI agents](/docs/ai-agents/) can call in standalone mode. This helps when the cable
+stays plugged into a speaker that you sometimes switch off: with
+**Automatic**, the sound would go to the switched-off speaker. An automation
+can choose **AUX** when the speaker's smart plug turns on, and **Built-in
+speaker** when it turns off.
+
+When the output changes while something plays, the sound stops for about a
+second and continues on the new output. After you plug a cable in or pull it
+out, **Automatic** waits a second before it switches, so a cable that is
+still moving doesn't switch back and forth.
+
+On the jack, Pinna plays stereo, without the mono mix and the tuning for the
+built-in speaker. The echo canceller then hears both channels. How well it
+removes the sound of an external speaker, which can stand anywhere in the
+room, isn't measured yet.
+
 ## Volume
 
 The volume runs from 0 to 100 and is applied digitally. 0 is silent, 1 is about
 −60 dB and 100 is about −12 dB. The Echo Dot (2nd gen)'s speaker gets 6 dB
 more, and above 70 also the extra gain of its stock firmware, up to +14.5 dB
-at 100. On the Echo Dot (5th gen), the volume follows the steps of Fire OS's
+at 100. The 3.5 mm jack gets neither, so set the volume of the speaker you
+connect to it as well. On the Echo Dot (5th gen), the volume follows the steps of Fire OS's
 curve instead, with no extra gain. A
 limiter holds the peaks just under full scale, so loud replies and music
 don't clip.
@@ -158,5 +197,7 @@ and set it, and Music Assistant's slider follows.
 ## What's next
 
 - Set the volume and the reply volume on the [dashboard](/docs/dashboard/#what-the-dashboard-shows).
+- Switch the output from an automation with the
+  [Audio output](/docs/entities/#controls) select.
 - For developers: the audio backends and the stream socket, in
   [Developer settings](/docs/configure/#audio).
