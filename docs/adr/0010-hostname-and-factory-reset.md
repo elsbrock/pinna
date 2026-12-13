@@ -1,6 +1,6 @@
 # ADR 0010: A hostname per satellite, and a factory reset
 
-Status: accepted (2026-11-16; proposed 2026-11-15), amended 2026-11-16: `pinna.local` goes, the reset checks the typed name, and the hostname is a setting with no static hostname in the image. Amended 2026-11-17 by ADR 0024: a rename only sets the hostname. Builds on ADR 0005; amends what ADR 0005 says about the hostname.
+Status: accepted (2026-11-16; proposed 2026-11-15), amended 2026-11-16: `pinna.local` goes, the reset checks the typed name, and the hostname is a setting with no static hostname in the image. Amended 2026-11-17 by ADR 0024: a rename only sets the hostname. Amended 2026-12-13 by ADR 0050: holding Volume Up and Volume Down for 10 seconds runs the same reset at the device. Builds on ADR 0005; amends what ADR 0005 says about the hostname.
 
 ## Context
 
@@ -41,4 +41,4 @@ Status: accepted (2026-11-16; proposed 2026-11-15), amended 2026-11-16: `pinna.l
 - `http://pinna.local/` stops working. Bookmarks and habits move to the node name.
 - Renaming a satellite changes its `.local` address: bookmarks to the old name stop working.
 - `hostnamectl` shows no static hostname, only the transient one.
-- Anyone on the LAN can reset a satellite, as anyone can restart it or install an update today (ADR 0005). The way back is the image's own seed, or USB.
+- Anyone on the LAN can reset a satellite, as anyone can restart it or install an update today (ADR 0005). The way back is the image's own seed, or USB. Since ADR 0050, so can anyone in the room.

@@ -7,7 +7,9 @@ Echo Dot (5th gen), hostapd runs on `ap0` and a join from the Network page
 gets an address once `ap0` is removed (2026-11-27); a phone on its hotspot
 isn't measured. On the MT8163 the kernel side is compiled only. The rest is
 tested on the virtual Echo Dot with simulated radios. Amended 2026-11-28: the
-ring shows the hotspot; unit tests only, no device run.
+ring shows the hotspot; unit tests only, no device run. Amended 2026-12-13 by
+ADR 0050: a satellite whose saved networks are out of range can be reset at
+the device, and then runs the hotspot.
 
 ## Context
 
@@ -46,7 +48,8 @@ ring shows the hotspot; unit tests only, no device run.
   boot of a satellite that was never given a network, after the last network
   is forgotten, after a failed join, and after a trial goes back. A satellite
   with a saved network never runs it, even when none of its networks is in
-  range: USB and rescue mode cover that (ADR 0012).
+  range: USB and rescue mode cover that (ADR 0012), and so does a factory
+  reset at the device, after which it has none (ADR 0050).
 - **Where:** only on a Pinna image, with `wlan0` present and the hotspot unit
   installed. Not on a developer's computer, not in rescue mode (pinnad
   doesn't run there), and not on the virtual Echo Dot unless it is given
