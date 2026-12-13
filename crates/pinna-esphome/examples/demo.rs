@@ -108,6 +108,12 @@ async fn main() -> anyhow::Result<()> {
             state: pinna_esphome::ALARM_BEEPS.into(),
         })
         .await?;
+    handle
+        .send(DeviceEvent::SelectState {
+            object_id: "audio_output".into(),
+            state: pinna_esphome::OUTPUT_AUTOMATIC.into(),
+        })
+        .await?;
     for (object_id, state) in [
         ("action_press", pinna_esphome::ACTION_REQUEST),
         ("action_double_press", pinna_esphome::ACTION_NOTHING),

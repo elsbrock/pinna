@@ -65,6 +65,10 @@ pub const WAKE_TONE_CLASSIC: &str = "Classic";
 pub const ALARM_BEEPS: &str = "Beeps";
 pub const ALARM_CHIMES: &str = "Chimes";
 pub const ALARM_BELL: &str = "Bell";
+/// The "Audio output" select's options (ADR 0004).
+pub const OUTPUT_AUTOMATIC: &str = "Automatic";
+pub const OUTPUT_SPEAKER: &str = "Built-in speaker";
+pub const OUTPUT_AUX: &str = "AUX";
 /// The "Action press", "Action double press" and "Action hold" selects'
 /// options (ADR 0048). Switch mode and Baby monitor are the hold's only.
 pub const ACTION_NOTHING: &str = "Nothing";
@@ -363,6 +367,14 @@ pub fn echo_dot_entities(cfg: &mut DeviceConfig) {
             name: "Timer alarm sound".into(),
             icon: "mdi:alarm-note".into(),
             options: strings(&[ALARM_BEEPS, ALARM_CHIMES, ALARM_BELL]),
+            entity_category: EntityCategory::Config,
+        },
+        // Only on a satellite with a 3.5 mm jack; main.rs removes it elsewhere (ADR 0004).
+        SelectConfig {
+            object_id: "audio_output".into(),
+            name: "Audio output".into(),
+            icon: "mdi:audio-input-stereo-minijack".into(),
+            options: strings(&[OUTPUT_AUTOMATIC, OUTPUT_SPEAKER, OUTPUT_AUX]),
             entity_category: EntityCategory::Config,
         },
         // What the Action button's gestures do (ADR 0048).
