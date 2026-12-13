@@ -55,6 +55,7 @@ const settings = (over: Partial<Settings> = {}): Settings => ({
   includeInStatistics: true,
   wakeSoundTone: 1,
   timerAlarmSound: 1,
+  audioOutput: 1,
   babyMonitorSensitivity: 2,
   calls: true,
   ...over,
@@ -953,6 +954,37 @@ test("the Action button's hints say what the timing does", async () => {
     buttonActionHint("hold", "babyMonitor", true),
     "Holding the button for 2 seconds. A single press now acts when you let go. Turns the baby monitor on and off. It turns on only in standalone mode, in a satellite group, with the microphones on.",
   );
+});
+
+test("the output is automatic until the satellite says otherwise", async () => {
+  const { AUDIO_OUTPUT, audioOutputName } = await import("./view.ts");
+  assert.equal(audioOutputName(AUDIO_OUTPUT.speaker), "speaker");
+  assert.equal(audioOutputName(AUDIO_OUTPUT.aux), "aux");
+  assert.equal(audioOutputName(AUDIO_OUTPUT.automatic), "automatic");
+  assert.equal(audioOutputName(0), "automatic");
+  assert.equal(audioOutputName(undefined), "automatic");
+});
+
+test("the output line says where the sound goes now", async () => {
+  const { audioOutputHint: text } = await import("./view.ts");
+  assert.deepEqual(text({ aux: true, cable: true }, "automatic"), {
+    text: "Plays on AUX. A cable is plugged in.",
+    caution: false,
+  });
+  assert.deepEqual(text({ aux: true, cable: false }, "aux"), {
+    text: "Plays on AUX, but no cable is plugged in, so nothing is heard.",
+    caution: true,
+  });
+  assert.deepEqual(text({ aux: true }, "aux"), { text: "Plays on AUX.", caution: false });
+  assert.deepEqual(text({ aux: false, cable: true }, "speaker"), {
+    text: "Plays on the built-in speaker. A cable is plugged in, but Built-in speaker is chosen.",
+    caution: false,
+  });
+  assert.deepEqual(text({ aux: false, cable: false }, "automatic"), {
+    text: "Plays on the built-in speaker. No cable is plugged in.",
+    caution: false,
+  });
+  assert.deepEqual(text({ aux: false }, "automatic"), { text: "Plays on the built-in speaker.", caution: false });
 });
 
 test("held messages from the satellite group are counted only when there are some", () => {

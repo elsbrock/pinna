@@ -32,6 +32,7 @@ import {
 import {
   ActionGestureSchema,
   AirPlayState,
+  AudioOutput,
   BabyMonitorLink,
   BabyMonitorMode,
   BabyMonitorSensitivity,
@@ -146,6 +147,7 @@ const settings: Settings = {
   actionHold: create(ActionGestureSchema, { action: ButtonAction.NOTHING }),
   babyMonitorSensitivity: BabyMonitorSensitivity.MEDIUM,
   calls: true,
+  audioOutput: AudioOutput.AUTOMATIC,
 };
 
 // The baby monitor (ADR 0046): this satellite's is on, and this satellite plays
@@ -242,6 +244,7 @@ function status(): Status {
     audioBackend: "echodot",
     ledBackend: "is31",
     settings,
+    audioOutput: { aux: settings.audioOutput === AudioOutput.AUX, cable: false },
     model: "echo-dot-2",
     notification: state.notification,
     virtualDevice: false,

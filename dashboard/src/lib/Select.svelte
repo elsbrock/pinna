@@ -11,6 +11,7 @@
     value,
     options,
     hint,
+    hintTone,
     disabled = false,
     choose,
   }: {
@@ -19,6 +20,7 @@
     value: string;
     options: { id: string; label: string }[];
     hint?: string;
+    hintTone?: "caution";
     disabled?: boolean;
     choose: (id: string) => unknown;
   } = $props();
@@ -27,7 +29,7 @@
 <div class="pn-row">
   <div class="pn-row-text">
     <label id="{id}-label" class="pn-row-label" for={id}>{label}</label>
-    {#if hint}<span id="{id}-hint" class="pn-row-hint">{hint}</span>{/if}
+    {#if hint}<span id="{id}-hint" class="pn-row-hint" class:is-caution={hintTone === "caution"}>{hint}</span>{/if}
   </div>
   <Dropdown
     {id}

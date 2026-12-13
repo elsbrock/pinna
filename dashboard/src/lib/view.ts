@@ -779,6 +779,36 @@ export function alarmSoundName(value: number | undefined): AlarmSoundName {
   return (Object.keys(ALARM_SOUND) as AlarmSoundName[]).find((k) => ALARM_SOUND[k] === value) ?? "beeps";
 }
 
+/** pinna.v1.AudioOutput values, by the setting's names. */
+export const AUDIO_OUTPUT = { automatic: 1, speaker: 2, aux: 3 } as const;
+export type AudioOutputName = keyof typeof AUDIO_OUTPUT;
+
+/** The "Output" choice for a pinna.v1.AudioOutput value; automatic until set. */
+export function audioOutputName(value: number | undefined): AudioOutputName {
+  return (Object.keys(AUDIO_OUTPUT) as AudioOutputName[]).find((k) => AUDIO_OUTPUT[k] === value) ?? "automatic";
+}
+
+/**
+ * Where the sound goes now, under the Output select. `caution` marks the one
+ * case where nothing is heard: the jack is the output and no cable is in it.
+ */
+export function audioOutputHint(
+  output: { aux: boolean; cable?: boolean },
+  chosen: AudioOutputName,
+): { text: string; caution: boolean } {
+  if (output.aux) {
+    if (output.cable === undefined) return { text: "Plays on AUX.", caution: false };
+    if (output.cable) return { text: "Plays on AUX. A cable is plugged in.", caution: false };
+    return { text: "Plays on AUX, but no cable is plugged in, so nothing is heard.", caution: true };
+  }
+  if (output.cable === undefined) return { text: "Plays on the built-in speaker.", caution: false };
+  if (!output.cable) return { text: "Plays on the built-in speaker. No cable is plugged in.", caution: false };
+  if (chosen === "speaker") {
+    return { text: "Plays on the built-in speaker. A cable is plugged in, but Built-in speaker is chosen.", caution: false };
+  }
+  return { text: "Plays on the built-in speaker.", caution: false };
+}
+
 /** The Action button's gestures (ADR 0048), by the setting's names. */
 export type ActionGestureName = "press" | "doublePress" | "hold";
 

@@ -16,6 +16,10 @@
     ALARM_SOUND,
     type AlarmSoundName,
     alarmSoundName,
+    AUDIO_OUTPUT,
+    type AudioOutputName,
+    audioOutputHint,
+    audioOutputName,
     BUTTON_ACTION,
     type ButtonActionName,
     buttonActionHint,
@@ -54,6 +58,15 @@
     { id: "chimes", label: "Chimes" },
     { id: "bell", label: "Bell" },
   ];
+  const AUDIO_OUTPUT_CHOICES = [
+    { id: "automatic", label: "Automatic" },
+    { id: "speaker", label: "Built-in speaker" },
+    { id: "aux", label: "AUX" },
+  ];
+  // Only a satellite with a 3.5 mm jack reports its output (ADR 0004).
+  const output = $derived(
+    s?.audioOutput ? audioOutputHint(s.audioOutput, audioOutputName(set?.audioOutput)) : undefined,
+  );
   // The Action button (ADR 0048). A question's draft is what the owner typed,
   // null while the field follows the satellite; `asking` shows the field for a
   // Prompt that has no question saved yet.
@@ -261,6 +274,18 @@
           commit={(v) => device.updateSettings({ replyVolume: v })}
         />
       </div>
+    {/if}
+    {#if output}
+      <Select
+        id="audio-output"
+        label="Output"
+        hint={output.text}
+        hintTone={output.caution ? "caution" : undefined}
+        value={audioOutputName(set.audioOutput)}
+        options={AUDIO_OUTPUT_CHOICES}
+        disabled={!live}
+        choose={(id) => device.updateSettings({ audioOutput: AUDIO_OUTPUT[id as AudioOutputName] })}
+      />
     {/if}
     <SwitchRow
       id="wake-sound"
