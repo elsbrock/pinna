@@ -8,8 +8,11 @@
 //! Inputs the board doesn't use may stay unlinked, as on the Echo Dot (5th
 //! gen), whose graph links its six lanes.
 //! The output is the mean of the calibrated microphones in the mask, minus the
-//! linear echo canceller's estimate from that loopback lane
-//! (`pinna_audio::echocancel`), then the 80 Hz high-pass and digital gain.
+//! linear echo canceller's estimate from the loopback lane that carries what
+//! the speaker plays (`pinna_audio::echocancel`), then the 80 Hz high-pass and
+//! digital gain. On a board with a 3.5 mm jack the estimate is the mean of both
+//! loopback lanes, because the output may be AUX, which plays both channels
+//! (ADR 0004).
 //! There is no suppressor, so a talker over playback reaches the wake word
 //! detector and Home Assistant.
 //!
@@ -132,7 +135,9 @@ pub struct Lanes {
     /// The microphones the beamformer listens to for the direction.
     pub speech: u8,
     /// The loopback lanes the reference averages: the one the speaker plays,
-    /// or all of them when it plays both channels.
+    /// or all of them when it plays both channels. A board with a 3.5 mm jack
+    /// always gets all of them, because the output may be AUX, which plays both
+    /// channels (ADR 0004).
     pub reference: [usize; 2],
     pub reference_count: usize,
 }
@@ -140,7 +145,12 @@ pub struct Lanes {
 impl Lanes {
     pub fn of(board: &Board) -> Lanes {
         let mics = &board.mics;
-        let (reference, reference_count) = match board.speaker_lane() {
+        let speaker = if board.audio.aux_output {
+            None
+        } else {
+            board.speaker_lane()
+        };
+        let (reference, reference_count) = match speaker {
             Some(lane) => ([lane, lane], 1),
             None => (
                 [mics.loopback_at, mics.lanes() - 1],
@@ -354,11 +364,11 @@ mod tests {
     }
 
     #[test]
-    fn the_mt8163_echos_average_all_seven_and_cancel_from_lane_8() {
+    fn the_mt8163_echos_average_lanes_7_and_8() {
         for m in [Model::EchoDot2, Model::Echo2] {
             let lanes = Lanes::of(m.board());
             assert_eq!(lanes.mics, 0x7f);
-            assert_eq!((lanes.reference[0], lanes.reference_count), (8, 1));
+            assert_eq!((lanes.reference, lanes.reference_count), ([7, 8], 2));
         }
     }
 
@@ -369,13 +379,15 @@ mod tests {
         assert_eq!((lanes.reference[0], lanes.reference_count), (4, 1));
     }
 
-    /// Lane 2 alone, lanes 0, 1 and 3..6 unlinked, Calibrate off.
+    /// Lane 2 alone, lanes 0, 1 and 3..6 unlinked, the reference silent on
+    /// lanes 7 and 8, Calibrate off.
     fn run_mic_two(calibrate: f32) -> Vec<f32> {
         const N: usize = 160;
         let mut mic: Vec<f32> = (0..N)
             .map(|i| 0.1 * (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / 16000.0).sin())
             .collect();
         let mut reference = vec![0f32; N];
+        let mut reference_7 = vec![0f32; N];
         let mut out = vec![0f32; N];
         let (mut gain, mut mask, mut calibrate) = (0f32, 4f32, calibrate);
         // SAFETY: the buffers outlive the handle and hold `N` samples each.
@@ -384,7 +396,9 @@ mod tests {
             assert!(!h.is_null());
             connect_port(h, 2, mic.as_mut_ptr());
             // Away from an Echo the plugin takes the Echo Dot (2nd gen)'s lanes:
-            // the speaker plays lane 8.
+            // the reference is lanes 7 and 8, and a linked reference lane must
+            // be connected or the plugin stays silent.
+            connect_port(h, 7, reference_7.as_mut_ptr());
             connect_port(h, 8, reference.as_mut_ptr());
             connect_port(h, PORT_OUT as c_ulong, out.as_mut_ptr());
             connect_port(h, PORT_GAIN as c_ulong, &mut gain);

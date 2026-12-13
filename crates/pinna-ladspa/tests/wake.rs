@@ -11,9 +11,9 @@ use std::ffi::CStr;
 use std::os::raw::c_ulong;
 
 /// The Echo Dot (2nd gen)'s board, which hardware Pinna doesn't know gets:
-/// the speaker plays the right channel, loopback lane 8.
+/// the speaker plays the right channel, loopback lane 8, and lane 7 carries
+/// the same mono mix (ADR 0004).
 const SPEAKER_LANE: usize = 8;
-const OTHER_LOOPBACK: usize = 7;
 
 fn descriptor() -> &'static Descriptor {
     let d = ladspa_descriptor(1);
@@ -73,19 +73,15 @@ fn noise(seed: &mut u32, amp: f32) -> f32 {
     ((*seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 2.0 * amp
 }
 
-/// Playback on the speaker's loopback lane and its echo at every microphone:
-/// a delay of about 2 ms and a reflection, different per lane. The other
-/// loopback lane carries a channel the speaker doesn't play.
+/// Playback on the speaker's loopback lanes and its echo at every microphone:
+/// a delay of about 2 ms and a reflection, different per lane. The built-in
+/// speaker plays a mono mix, so lanes 7 and 8 carry the same signal.
 fn playback(len: usize) -> [Vec<f32>; INPUTS] {
     let mut seed = 99;
     let reference: Vec<f32> = (0..len).map(|_| noise(&mut seed, 6000.0)).collect();
-    let unheard: Vec<f32> = (0..len).map(|_| noise(&mut seed, 6000.0)).collect();
     let mut lanes: [Vec<f32>; INPUTS] = std::array::from_fn(|c| {
-        if c == SPEAKER_LANE {
+        if c == SPEAKER_LANE || c == SPEAKER_LANE - 1 {
             return reference.clone();
-        }
-        if c == OTHER_LOOPBACK {
-            return unheard.clone();
         }
         let (d1, d2) = (33 + c, 90 + 7 * c);
         (0..len)
@@ -124,6 +120,27 @@ fn descriptor_metadata() {
     assert!(ladspa_descriptor(2).is_null());
 }
 
+/// The pure Rust chain with lane 8 as the reference, as the plugin ran before
+/// AUX (ADR 0004).
+fn pure_chain(inputs: &[Vec<f32>; INPUTS], len: usize) -> Vec<f32> {
+    let cal = Calibration::unity();
+    let mut aec = LinearEchoCanceller::new();
+    let mut hp = HighPass::new();
+    let i16_of = |x: f32| (x * 32768.0).round() as i16;
+    (0..len)
+        .map(|n| {
+            let mic = (0..LOGICAL_CHANNELS)
+                .map(|c| f32::from(cal.apply(c, i16_of(inputs[c][n]))))
+                .sum::<f32>()
+                / LOGICAL_CHANNELS as f32;
+            let e = aec.process(mic, f32::from(i16_of(inputs[SPEAKER_LANE][n])));
+            let mut y = [hp.sample(saturate_s16(e.round() as i64))];
+            apply_digital_gain(&mut y, DIGITAL_GAIN_DEFAULT);
+            f32::from(y[0]) / 32768.0
+        })
+        .collect()
+}
+
 #[test]
 fn matches_the_pure_rust_chain() {
     let len = 4096;
@@ -136,23 +153,7 @@ fn matches_the_pure_rust_chain() {
     }
     host.run();
 
-    let cal = Calibration::unity();
-    let mut aec = LinearEchoCanceller::new();
-    let mut hp = HighPass::new();
-    let i16_of = |x: f32| (x * 32768.0).round() as i16;
-    let want: Vec<f32> = (0..len)
-        .map(|n| {
-            let mic = (0..LOGICAL_CHANNELS)
-                .map(|c| f32::from(cal.apply(c, i16_of(host.inputs[c][n]))))
-                .sum::<f32>()
-                / LOGICAL_CHANNELS as f32;
-            let e = aec.process(mic, f32::from(i16_of(host.inputs[SPEAKER_LANE][n])));
-            let mut y = [hp.sample(saturate_s16(e.round() as i64))];
-            apply_digital_gain(&mut y, DIGITAL_GAIN_DEFAULT);
-            f32::from(y[0]) / 32768.0
-        })
-        .collect();
-    assert_eq!(host.out, want);
+    assert_eq!(host.out, pure_chain(&host.inputs, len));
 }
 
 #[test]
@@ -164,6 +165,7 @@ fn it_cancels_the_echo_of_the_speakers_loopback_lane() {
         let mut host = Host::new([12.0412, 127.0, 1.0], len);
         host.inputs = lanes.clone();
         if !with_reference {
+            host.inputs[SPEAKER_LANE - 1].fill(0.0);
             host.inputs[SPEAKER_LANE].fill(0.0);
         }
         let cp = host.d.connect_port.unwrap();
@@ -177,24 +179,18 @@ fn it_cancels_the_echo_of_the_speakers_loopback_lane() {
     assert!(removed > 25.0, "removed {removed:.1} dB");
 }
 
-/// The loopback lane of the channel the speaker doesn't play is no reference:
-/// with only it, nothing is cancelled.
+/// With the same signal on lanes 7 and 8, their mean is lane 8, so the plugin
+/// cancels exactly as it did from lane 8 alone, over the same ten seconds.
 #[test]
-fn the_other_loopback_lane_is_ignored() {
-    let len = 16_000;
+fn identical_loopback_lanes_cancel_as_lane_8_alone() {
+    let len = 10 * 16_000;
     let lanes = playback(len);
-    let run = |swap: bool| {
-        let mut host = Host::new([12.0412, 127.0, 1.0], len);
-        host.inputs = lanes.clone();
-        if swap {
-            host.inputs[OTHER_LOOPBACK] = vec![0.0; len];
-        }
-        let cp = host.d.connect_port.unwrap();
-        for (i, v) in host.inputs.iter_mut().enumerate() {
-            unsafe { cp(host.h, i as c_ulong, v.as_mut_ptr()) };
-        }
-        host.run();
-        host.out.clone()
-    };
-    assert_eq!(run(false), run(true));
+    let mut host = Host::new([12.0412, 127.0, 1.0], len);
+    host.inputs = lanes.clone();
+    let cp = host.d.connect_port.unwrap();
+    for (i, v) in host.inputs.iter_mut().enumerate() {
+        unsafe { cp(host.h, i as c_ulong, v.as_mut_ptr()) };
+    }
+    host.run();
+    assert_eq!(host.out, pure_chain(&lanes, len));
 }
