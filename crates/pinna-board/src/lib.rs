@@ -430,6 +430,10 @@ pub struct Audio {
     /// The speaker chain's high-pass corner, in Hz: what the driver can
     /// reproduce. It follows the model, not the tuning a developer picks.
     pub speaker_highpass_hz: f32,
+    /// A 3.5 mm jack that the playback can go to instead of the speaker
+    /// (ADR 0004): the kernel's "Headphone Output Switch" and its
+    /// SW_HEADPHONE_INSERT switch. The owner then chooses the output.
+    pub aux_output: bool,
 }
 
 /// A channel of the stereo playback PCM.
@@ -713,6 +717,11 @@ const MT8163_AUDIO: Audio = Audio {
     speaker_channels: SpeakerChannels::Only(Channel::Right),
     // The Echo Dot (2nd gen)'s single 40 mm driver.
     speaker_highpass_hz: 150.0,
+    // Both MT8163 Echos have the jack, and boot the device tree that names
+    // its contact (kernel patch 0034). Checked on an Echo Dot (2nd gen) only:
+    // plugging and unplugging during playback moved the sound both ways
+    // (discussion #7, 2026-12-03).
+    aux_output: true,
 };
 
 /// The seven-microphone array of both MT8163 Echos (LibreEcho's
@@ -859,6 +868,8 @@ pub static ECHO_DOT_5: Board = Board {
         speaker_channels: SpeakerChannels::Only(Channel::Left),
         // The Echo Dot (2nd gen)'s corner; not measured on this driver.
         speaker_highpass_hz: 150.0,
+        // No 3.5 mm jack.
+        aux_output: false,
     },
     mics: ECHO_DOT_5_MICS,
     wifi: Wifi::Mt7663Sdio,
