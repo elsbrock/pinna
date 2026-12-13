@@ -322,6 +322,21 @@ static TOOLS: &[Tool] = &[
         op: Op::SetReplyVolume,
     },
     Tool {
+        name: "set_audio_output",
+        topic: Topic::Device,
+        reach: Reach::Both,
+        off_by_default: false,
+        remote: Remote::No,
+        about: "Choose where the satellite plays its sound: automatic (the 3.5 mm jack while a cable is plugged in, otherwise the built-in speaker), speaker (the built-in speaker), or aux (the 3.5 mm jack).",
+        params: &[Param {
+            name: "output",
+            kind: Kind::Choice(&["automatic", "speaker", "aux"]),
+            required: true,
+            about: "Where the sound plays: automatic, speaker or aux.",
+        }],
+        op: Op::SetAudioOutput,
+    },
+    Tool {
         name: "ring_light",
         topic: Topic::Device,
         reach: Reach::Both,
@@ -1280,6 +1295,10 @@ impl ToolSet for DeviceTools {
                 .filter(|t| t.name != WEB_SEARCH && self.offers(t, grouped))
                 // Only when the request sees a calendar for them (ADR 0044).
                 .filter(|t| calendar::offered(self, t.name))
+                // Only on a satellite with a 3.5 mm jack (ADR 0004).
+                .filter(|t| {
+                    t.name != "set_audio_output" || self.status.borrow().audio_output.is_some()
+                })
                 .map(|t| if grouped { t.grouped_spec() } else { t.spec() });
             let owner = self.owner_tools(None).await.into_iter().map(|(_, s)| s);
             device
@@ -1506,7 +1525,7 @@ mod tests {
     use crate::leds::LedState;
     use crate::people::notes::{EVERYONE, NoteEdit, Source};
     use crate::people::{Paths, People, PersonEdit};
-    use crate::settings::{Mode, Settings};
+    use crate::settings::{AudioOutputChoice, Mode, Settings};
     use crate::updates::UpdateChannel;
     use crate::voice::{Brain, Defaults, Options};
 
@@ -1520,6 +1539,11 @@ mod tests {
 
     impl Device {
         async fn start(mode: Mode) -> Self {
+            Self::start_with_output(mode, None).await
+        }
+
+        /// With the satellite's audio output, as on an Echo with a 3.5 mm jack.
+        async fn start_with_output(mode: Mode, output: Option<crate::output::Output>) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let (esp, events) = EsphomeHandle::detached(256);
             let (status_tx, mut status) = watch::channel(Snapshot::default());
@@ -1559,7 +1583,8 @@ mod tests {
                         ..Settings::default()
                     },
                 },
-            );
+            )
+            .with_audio_output(output);
             tokio::spawn(brain.run(rx));
             // The Brain's first snapshot names the device.
             status
@@ -1650,6 +1675,78 @@ mod tests {
             object_id: "volume".into(),
             value: 40.0,
         }));
+    }
+
+    #[tokio::test]
+    async fn set_audio_output_is_left_out_without_a_jack() {
+        let d = Device::start(Mode::Standalone).await;
+        let tools = d.tools(Surface::Mcp, &[]);
+
+        let specs = tools.specs().await;
+        assert!(!specs.iter().any(|s| s.name == "set_audio_output"));
+        let out = tools
+            .call("set_audio_output", json!({"output": "aux"}))
+            .await;
+
+        assert_eq!(
+            out,
+            ToolOutput::error(
+                "This satellite has no 3.5 mm jack, so there is no audio output to choose."
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn set_audio_output_says_where_the_sound_plays() {
+        let (_jack, plugged) = watch::channel(false);
+        let output = crate::output::start(AudioOutputChoice::Automatic, Some(plugged));
+        let d = Device::start_with_output(Mode::Standalone, Some(output)).await;
+        let tools = d.tools(Surface::Mcp, &[]);
+
+        let specs = tools.specs().await;
+        let spec = specs.iter().find(|s| s.name == "set_audio_output").unwrap();
+        assert!(
+            spec.description
+                .starts_with("Choose where the satellite plays")
+        );
+        let out = tools
+            .call("set_audio_output", json!({"output": "aux"}))
+            .await;
+        assert_eq!(
+            out,
+            ToolOutput::ok(
+                "Output set to AUX, but no cable is plugged in, so nothing is heard until one is."
+            )
+        );
+        let out = tools
+            .call("set_audio_output", json!({"output": "automatic"}))
+            .await;
+        assert_eq!(
+            out,
+            ToolOutput::ok(
+                "Output set to automatic. No cable is plugged in, so sound plays on the built-in speaker."
+            )
+        );
+        let out = tools
+            .call("set_audio_output", json!({"output": "speaker"}))
+            .await;
+        assert_eq!(
+            out,
+            ToolOutput::ok("Sound now plays on the built-in speaker.")
+        );
+        assert_eq!(
+            d.status.borrow().settings.audio_output(),
+            AudioOutputChoice::Speaker
+        );
+
+        let out = tools
+            .call("set_audio_output", json!({"output": "headphones"}))
+            .await;
+        assert!(out.is_error, "{}", out.text);
+        assert!(
+            out.text
+                .contains("output must be automatic, speaker or aux")
+        );
     }
 
     #[tokio::test]
@@ -1885,14 +1982,20 @@ mod tests {
             // send_message and baby_monitor are the brain's, but offered only
             // in a group with another member heard; cancel_request is the
             // brain's there too, for another member only. The calendar tools
-            // are offered when the request sees a calendar.
+            // are offered when the request sees a calendar. set_audio_output
+            // is offered only by a satellite with a 3.5 mm jack (ADR 0004).
+            let needs_jack = tool.name == "set_audio_output";
             let offered = run_names.iter().any(|n| n == tool.name)
                 || tool.off_by_default
                 || [message::NAME, "baby_monitor", "cancel_request", START_CALL]
                     .contains(&tool.name)
-                || [calendar::EVENTS, calendar::ADD, calendar::REMOVE].contains(&tool.name);
+                || [calendar::EVENTS, calendar::ADD, calendar::REMOVE].contains(&tool.name)
+                || needs_jack;
             assert_eq!(tool.brain, offered, "{}", tool.name);
-            assert_eq!(tool.mcp, mcp_names.iter().any(|n| n == tool.name));
+            assert_eq!(
+                tool.mcp,
+                needs_jack || mcp_names.iter().any(|n| n == tool.name)
+            );
             assert!(tool.brain || tool.mcp, "{}", tool.name);
             assert!(!tool.description.is_empty(), "{}", tool.name);
         }

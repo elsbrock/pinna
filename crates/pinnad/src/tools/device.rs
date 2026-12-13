@@ -18,7 +18,8 @@ use crate::checks::{self, TIMER_NAME_MAX};
 use crate::group::Group;
 use crate::group::model::{ALL, Member, name_key};
 use crate::leds::LightEffect;
-use crate::settings::Mode;
+use crate::output::Status;
+use crate::settings::{AudioOutputChoice, Mode};
 use crate::voice::{
     ApiCommand, Input, RingLight, RingLightPatch, SettingsPatch, Snapshot, TimerSnapshot,
 };
@@ -28,6 +29,7 @@ pub(super) enum Op {
     SetVolume,
     ChangeVolume,
     SetReplyVolume,
+    SetAudioOutput,
     RingLight,
     PlayUrl,
     PauseMedia,
@@ -107,6 +109,26 @@ pub(super) async fn run(tools: &DeviceTools, op: Op, args: &Args) -> Result<Stri
             };
             let s = tools.ask(|r| ApiCommand::UpdateSettings(patch, r)).await?;
             Ok(format!("Replies play at {}%.", s.settings.reply_volume()))
+        }
+        Op::SetAudioOutput => {
+            if tools.status.borrow().audio_output.is_none() {
+                return Err(
+                    "This satellite has no 3.5 mm jack, so there is no audio output to choose."
+                        .into(),
+                );
+            }
+            let choice = match args.need_text("output")? {
+                "automatic" => AudioOutputChoice::Automatic,
+                "speaker" => AudioOutputChoice::Speaker,
+                "aux" => AudioOutputChoice::Aux,
+                _ => return Err("output must be automatic, speaker or aux.".into()),
+            };
+            let patch = SettingsPatch {
+                audio_output: Some(choice),
+                ..Default::default()
+            };
+            let s = tools.ask(|r| ApiCommand::UpdateSettings(patch, r)).await?;
+            Ok(audio_output_outcome(choice, s.audio_output))
         }
         Op::RingLight => {
             let patch = light_patch(args)?;
@@ -418,6 +440,31 @@ fn unsigned(v: i64) -> u32 {
 
 fn percent(args: &Args, name: &str) -> Result<u8, String> {
     checks::percent(name, unsigned(args.need_int(name)?))
+}
+
+/// What `set_audio_output` tells the brain: where the sound plays now, and
+/// why it isn't heard when it isn't (ADR 0004).
+fn audio_output_outcome(choice: AudioOutputChoice, status: Option<Status>) -> String {
+    let Some(Status { aux, cable }) = status else {
+        return "This satellite has no 3.5 mm jack, so there is no audio output to choose.".into();
+    };
+    match (choice, aux, cable) {
+        (AudioOutputChoice::Aux, _, Some(false)) => {
+            "Output set to AUX, but no cable is plugged in, so nothing is heard until one is."
+        }
+        (AudioOutputChoice::Automatic, true, _) => {
+            "Output set to automatic. A cable is plugged in, so sound plays on AUX."
+        }
+        (_, true, _) => "Sound now plays on AUX.",
+        (AudioOutputChoice::Automatic, false, Some(false)) => {
+            "Output set to automatic. No cable is plugged in, so sound plays on the built-in speaker."
+        }
+        (AudioOutputChoice::Automatic, false, None) => {
+            "Output set to automatic. The jack can't be read, so sound plays on the built-in speaker."
+        }
+        _ => "Sound now plays on the built-in speaker.",
+    }
+    .into()
 }
 
 fn light_patch(args: &Args) -> Result<RingLightPatch, String> {
