@@ -398,6 +398,13 @@ device waits for a network, anyone in range can join its hotspot, use its
 dashboard, and see what you type there, the password of your Wi-Fi included. A
 password that only you can learn is planned.
 
+Once the device has a saved network, it doesn't run the hotspot again, even
+when that network is gone. Before you move it or change your router, join the
+new network under **Network** on its dashboard. If it's too late for that,
+connect the USB cable, or
+[reset the device at its buttons](/docs/settings/#reset-at-the-device), which
+deletes its settings.
+
 ### Over the setup hotspot
 
 1. On your phone or computer, join the Wi-Fi network whose name starts with

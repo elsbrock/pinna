@@ -156,8 +156,9 @@ Writing a boot image keeps your settings. Writing a root filesystem with
 ## Recover a device that doesn't start
 
 To start over on a device that still runs Pinna, use
-[Factory reset](/docs/settings/#reset-the-device) on the dashboard instead:
-it keeps the installed version and needs no fastboot.
+[Factory reset](/docs/settings/#reset-the-device) on the dashboard, or
+[reset it at its buttons](/docs/settings/#reset-at-the-device). Either keeps
+the installed version and needs no fastboot.
 
 If the device doesn't boot Pinna at all, install it again from fastboot.
 This erases the data partition: the Wi-Fi networks, every setting made on the

@@ -146,6 +146,9 @@ On the devices:
 - **On a Kaeru from before 22 October 2026, updates don't change the kernel.**
   That Kaeru loads `boot_a` for both slots, and updates leave `boot_a`
   alone. Install new kernels from fastboot.
+- **The [reset at the device](/docs/settings/#reset-at-the-device) hasn't run
+  on an Echo yet**, nor in the virtual machine. Unit tests cover the buttons,
+  the ring and the reset.
 - **The setup hotspot hasn't run on an Echo yet**, and its password,
   `pinnasetup`, is the same on every device. While a device has no saved
   network, anyone in range who knows the password can join its hotspot, use

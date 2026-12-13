@@ -28,6 +28,9 @@ If the dashboard doesn't open, start with
   its name, with the password `pinnasetup`, and open `http://10.42.1.1/`.
   Otherwise connect it to your computer with the USB cable and open
   `http://10.42.0.1/`. See [The device has no Wi-Fi](#the-device-has-no-wi-fi).
+  If its saved network is gone and you have no cable,
+  [reset it at its buttons](/docs/settings/#reset-at-the-device), which
+  deletes its settings.
 - **Over USB**: check that your computer sees the USB device **Pinna (Echo Dot
   2nd gen)**, or **Pinna (Echo 2nd gen)** on an Echo. Use a cable that carries
   data. Your computer gets an address between `10.42.0.10` and `10.42.0.29`.
@@ -109,13 +112,19 @@ Releases up to 0.4.0-beta.3 don't have it.
    dimmer means the hotspot runs: look for **Pinna setup** again on your
    phone. If the ring flashes white and pauses, count the flashes: 5 means
    the Wi-Fi driver didn't start, and the device has no hotspot this time.
-   If it is green, see
+   If it stays dark, the device may have a saved network that it can't
+   reach: see step 4. If it is green, see
    [The device doesn't boot Pinna](#the-device-doesnt-boot-pinna).
 3. Restart the device: unplug its power adapter and plug it in again. The
    Wi-Fi chip powers up once per start.
 4. A device with a saved network never runs the hotspot, even when that
-   network is out of range. An image you built with
-   `secrets/wifi/wpa_supplicant-wlan0.conf` has one.
+   network is out of range, for example after a move or with a new router.
+   To keep its settings, connect the USB cable (next step) and join the new
+   network under **Network**. Without a cable,
+   [reset the device at its buttons](/docs/settings/#reset-at-the-device): it
+   forgets all its settings, which you can't undo, and then runs its hotspot.
+   An image you built with `secrets/wifi/wpa_supplicant-wlan0.conf` has a
+   saved network, and a reset brings it back.
 5. If none of this helps, connect the USB cable and open `http://10.42.0.1/`.
    **Network** says whether the device has a hotspot: after a start that
    failed, it says the device is reachable over USB only, and tries again

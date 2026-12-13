@@ -31,6 +31,7 @@ this table wins:
 
 | What you see | Meaning |
 | --- | --- |
+| A white arc that fills the ring over 10 seconds, then the whole ring white | Someone holds **Volume Up** and **Volume Down** to reset the device. Releasing both once the whole ring is white resets it; releasing either before stops it. See [Reset at the device](/docs/settings/#reset-at-the-device). It shows above every other state |
 | A white light that circles slowly, one turn every 3 seconds | The dashboard asks you to confirm a change at the device. Press the Action button to confirm; see [Confirm a change at the device](#confirm-a-change-at-the-device). It shows above every other state, the red of the muted microphones included, for up to 60 seconds |
 | A blue light that circles slowly, one turn every 3 seconds | The dashboard asks to [record what the satellite hears](/docs/troubleshooting/#record-what-the-satellite-hears). Press the Action button to start the recording, or to enroll a voice, only if you asked for it. It shows like the white light, for up to 60 seconds |
 | Solid red | The microphones are off |
@@ -263,25 +264,27 @@ On the Echo Dot (2nd gen) and the Echo (2nd gen), seen from above with the
 front of the device towards you, the buttons are:
 
 - **Action** (a dot), at the back
-- **Volume down** (−), on the right
+- **Volume Down** (−), on the right
 - **Microphone off** (a crossed-out microphone), at the front
-- **Volume up** (+), on the left
+- **Volume Up** (+), on the left
 
-The Echo Dot (5th gen) has an Action button, a Volume up button and a Volume
-down button, which work as the table below says, and a microphone switch in
+The Echo Dot (5th gen) has an Action button, a Volume Up button and a Volume
+Down button, which work as the table below says, and a microphone switch in
 place of the **Microphone off** button. Pinna reads the switch's position; see
 [Microphone off](#microphone-off).
 
 | Button | Press | Hold |
 | --- | --- | --- |
 | Action | While the device listens or answers, cancels the request. While it speaks an announcement, stops it. While a timer, a reminder or an alarm rings, stops it. While a [call](/docs/calls/) rings, answers it; while the device calls or is in a call, hangs up. While calibration runs, ends it. While a voice is enrolled, ends the enrollment. While the ring shows a notification, says the missed reminders, if there are any, and otherwise clears the notification. While the ring circles white or blue, confirms a [change at the device](#confirm-a-change-at-the-device) or a recording and does nothing else. Otherwise, starts a request without the wake word, or does what you [chose for a press](#choose-what-the-action-button-does) | What you [chose for a hold](#choose-what-the-action-button-does). Until you choose, it turns the [baby monitor](/docs/baby-monitor/) on or off in standalone mode in a satellite group, and does nothing elsewhere. While the baby monitor is on, a hold turns it off whatever you chose, in either mode. Sends a `long_press` event to Home Assistant after 2 seconds |
-| Volume up | Raises the volume by 5. While calibration runs, raises the wake word sensitivity to catch the strongest near miss heard in the last 15 seconds instead | Keeps raising the volume |
-| Volume down | Lowers the volume by 5. While calibration runs, lowers the wake word sensitivity to ignore the last wake instead | Keeps lowering the volume |
+| Volume Up | Raises the volume by 5. While calibration runs, raises the wake word sensitivity to catch the strongest near miss heard in the last 15 seconds instead | Keeps raising the volume |
+| Volume Down | Lowers the volume by 5. While calibration runs, lowers the wake word sensitivity to ignore the last wake instead | Keeps lowering the volume |
 | Microphone off | Turns the microphones off or on. The Echo Dot (5th gen) has a switch instead of a press | Nothing |
+| Volume Up and Volume Down together | The first button changes the volume by 5, as usual. From the second on, neither changes it | After 10 seconds, releasing both [resets the device](/docs/settings/#reset-at-the-device) |
 
 If you use Home Assistant, every press also sends it an event, so you can use
 the buttons in automations. While calibration runs, the volume buttons tune the
-sensitivity instead and don't send theirs. See
+sensitivity instead and don't send theirs. The second volume button of a
+[reset at the device](/docs/settings/#reset-at-the-device) sends none. See
 [Home Assistant entities](/docs/entities/#events).
 
 ### Choose what the Action button does

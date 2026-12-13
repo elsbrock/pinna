@@ -157,6 +157,34 @@ doesn't, the device runs its setup hotspot afterwards, with the dashboard at
 [connect it to Wi-Fi](/docs/flash/#connect-to-wi-fi) again. If Home Assistant had set its key, Home Assistant shows it as
 unavailable until you add it again.
 
+### Reset at the device
+
+If you can't open the dashboard, for example because the device's Wi-Fi
+network is gone after a move or with a new router, reset it with its buttons.
+This deletes everything that **Factory reset** deletes, and you can't undo
+it. It doesn't ask for the dashboard password or the device's name.
+
+1. Press and hold **Volume Up** and **Volume Down** together. A white arc
+   starts to fill the ring.
+2. Keep holding both for 10 seconds, until the whole ring is white and the
+   device plays a short tone.
+3. Release both buttons. The ring goes dark, and the device restarts: the
+   start-up arc grows on the ring.
+
+To stop, release either button before the whole ring is white. Nothing
+changes then. Once the ring is white, releasing both buttons resets the
+device. If you keep holding them for another minute, the ring goes back and
+nothing changes.
+
+After the restart, the device runs its setup hotspot, as after **Factory
+reset**: [connect it to Wi-Fi](/docs/flash/#connect-to-wi-fi) again. An image
+that sets up Wi-Fi, which a prebuilt release doesn't, comes back with that
+network instead and doesn't run the hotspot.
+
+The buttons work while Pinna runs, whatever the device is doing, with the
+microphones off too. Anyone who can reach them can reset the device, as anyone
+can unplug it; nothing you set stays on it.
+
 ## What's next
 
 - Choose and tune the [wake words](/docs/wake-words/).
