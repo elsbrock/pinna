@@ -135,6 +135,9 @@ pub struct DeviceApi {
     /// The reminders and alarms, for the missed count and the next one in
     /// Status (ADR 0047).
     reminders: Option<Arc<Reminders>>,
+    /// The satellite's CPU, load, memory and user data for Status.resources
+    /// (ADR 0020).
+    resources: Arc<crate::resources::Sampler>,
 }
 
 /// WatchRing sends at most one frame per this interval.
@@ -169,7 +172,15 @@ impl DeviceApi {
             recorder: None,
             timeline: None,
             reminders: None,
+            resources: Arc::new(crate::resources::Sampler::new()),
         }
+    }
+
+    /// Replace the resources sampler (tests).
+    #[cfg(test)]
+    pub fn with_resources(mut self, resources: Arc<crate::resources::Sampler>) -> Self {
+        self.resources = resources;
+        self
     }
 
     /// Show the missed reminders and the next one in Status (ADR 0047).
@@ -823,7 +834,12 @@ impl DeviceService for DeviceApi {
         _ctx: RequestContext,
         _request: ServiceRequest<'_, GetStatusRequest>,
     ) -> ServiceResult<GetStatusResponse> {
-        let status = self.render(&self.status.borrow());
+        let mut status = self.render(&self.status.borrow());
+        status.resources = self
+            .resources
+            .sample()
+            .await
+            .map_or_else(MessageField::none, MessageField::some);
         Response::ok(GetStatusResponse {
             status: MessageField::some(status),
             ..Default::default()
@@ -963,20 +979,26 @@ impl DeviceService for DeviceApi {
         let info = self.info.clone();
         let started = self.started;
         let reminders = self.reminders.clone();
+        let resources = self.resources.clone();
         let mut rx = self.status.clone();
         // The current state first, then one message per change until the brain is gone.
         rx.mark_changed();
         let stream = futures::stream::unfold(rx, move |mut rx| {
             let info = info.clone();
             let reminders = reminders.clone();
+            let resources = resources.clone();
             async move {
                 rx.changed().await.ok()?;
-                let status = render(
+                let mut status = render(
                     &info,
                     started,
                     &rx.borrow_and_update(),
                     reminders.as_deref(),
                 );
+                status.resources = resources
+                    .sample()
+                    .await
+                    .map_or_else(MessageField::none, MessageField::some);
                 let msg = WatchStatusResponse {
                     status: MessageField::some(status),
                     ..Default::default()
@@ -2302,6 +2324,7 @@ mod tests {
 
     use super::*;
     use crate::leds::LedState;
+    use crate::resources::testing::Fixture;
     use crate::voice::{Brain, Options, Shared};
 
     type Client = DeviceServiceClient<HttpClient>;
@@ -2346,7 +2369,7 @@ mod tests {
         wake: Option<(crate::wakewords::Catalogue, Checker)>,
         sendspin: Option<crate::sendspin::Setup>,
     ) -> (Client, mpsc::Sender<Input>) {
-        start_device_full(updater, wifi, sats, wake, sendspin, false).await
+        start_device_full(updater, wifi, sats, wake, sendspin, false, None).await
     }
 
     /// `brain_updates`: the brain restarts the satellite after an install, as
@@ -2358,6 +2381,7 @@ mod tests {
         wake: Option<(crate::wakewords::Catalogue, Checker)>,
         sendspin: Option<crate::sendspin::Setup>,
         brain_updates: bool,
+        resources: Option<Arc<crate::resources::Sampler>>,
     ) -> (Client, mpsc::Sender<Input>) {
         let updater: Arc<Updater> = updater.into();
         let (catalogue, checker) = match wake {
@@ -2426,6 +2450,9 @@ mod tests {
         };
         let mut api = DeviceApi::with_updater(info, status_rx, in_tx.clone(), updater)
             .with_wake_checker(checker);
+        if let Some(resources) = resources {
+            api = api.with_resources(resources);
+        }
         if let Some(w) = wifi {
             api = api.with_wifi(w);
         }
@@ -2435,6 +2462,61 @@ mod tests {
         let addr = start(Arc::new(api), "127.0.0.1:0").await.unwrap();
         let config = ClientConfig::new(format!("http://{addr}").parse().unwrap());
         (Client::new(HttpClient::plaintext(), config), in_tx)
+    }
+
+    const RESOURCES_STAT_A: &str = "cpu  100 0 100 800 0 0 0 0 0 0\n";
+    const RESOURCES_STAT_B: &str = "cpu  200 0 250 1550 0 0 0 0 0 0\n";
+    const RESOURCES_MEMINFO: &str = "\
+MemTotal:         479624 kB
+MemFree:           52000 kB
+MemAvailable:     347000 kB
+Buffers:            8000 kB
+Cached:           160000 kB
+SwapCached:            0 kB
+Active:           120000 kB
+Inactive:         150000 kB
+SwapTotal:             0 kB
+SwapFree:              0 kB
+Dirty:                 4 kB
+Writeback:             0 kB
+Mapped:            60000 kB
+Slab:              20000 kB
+Committed_AS:     300000 kB
+VmallocTotal:     245760 kB
+VmallocUsed:        5000 kB
+VmallocChunk:          0 kB
+";
+    const RESOURCES_LOADAVG: &str = "1.20 0.80 0.50 2/100 1234\n";
+    const RESOURCES_USERDATA: crate::metrics::FsUsage = crate::metrics::FsUsage {
+        total: 187_854_848,
+        used: 132_718_592,
+        available: 44_941_312,
+        reserved: 10_194_944,
+    };
+
+    fn resources_fixture() -> Arc<Fixture> {
+        Arc::new(
+            Fixture::empty()
+                .stats(&[Some(RESOURCES_STAT_A), Some(RESOURCES_STAT_B)])
+                .meminfo(RESOURCES_MEMINFO)
+                .loadavg(RESOURCES_LOADAVG)
+                .userdata(RESOURCES_USERDATA),
+        )
+    }
+
+    async fn start_device_with_resources(
+        resources: Arc<crate::resources::Sampler>,
+    ) -> (Client, mpsc::Sender<Input>) {
+        start_device_full(
+            Updater::new(UpdaterPaths::default()),
+            None,
+            None,
+            None,
+            None,
+            false,
+            Some(resources),
+        )
+        .await
     }
 
     async fn status(c: &Client) -> Status {
@@ -4399,6 +4481,71 @@ mod tests {
         assert_eq!(changed.volume, 12);
     }
 
+    #[tokio::test]
+    async fn get_status_carries_resources_cpu_and_memory_and_caches_the_sample() {
+        let fixture = resources_fixture();
+        let resources = Arc::new(crate::resources::Sampler::with_reader(fixture.clone()));
+        let (c, _) = start_device_with_resources(resources).await;
+        let first = status(&c).await;
+        let sample = first.resources.as_option().expect("Status.resources");
+        assert_eq!(sample.cpu_percent, Some(25));
+        assert_eq!(sample.load1, Some(1.20));
+        assert_eq!(sample.memory_total_bytes, Some(491_134_976));
+        assert_eq!(sample.memory_available_bytes, Some(355_328_000));
+        assert_eq!(sample.userdata_total_bytes, Some(187_854_848));
+        assert_eq!(sample.userdata_available_bytes, Some(44_941_312));
+        assert_eq!(sample.userdata_used_bytes, Some(132_718_592));
+        assert!(sample.sampled_unix_ms > 0);
+        let sampled = sample.sampled_unix_ms;
+        assert_eq!(
+            fixture.stat_reads.load(std::sync::atomic::Ordering::SeqCst),
+            2
+        );
+
+        // Within the 5 second cache: the same sample, no second /proc read.
+        let second = status(&c).await;
+        let sample = second.resources.as_option().expect("Status.resources");
+        assert_eq!(sample.sampled_unix_ms, sampled);
+        assert_eq!(
+            fixture.stat_reads.load(std::sync::atomic::Ordering::SeqCst),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn the_first_watch_status_message_carries_resources_cpu() {
+        let fixture = resources_fixture();
+        let resources = Arc::new(crate::resources::Sampler::with_reader(fixture));
+        let (c, _) = start_device_with_resources(resources).await;
+        let mut stream = c.watch_status(WatchStatusRequest::default()).await.unwrap();
+        let first = next(&mut stream).await;
+        let sample = first.resources.as_option().expect("Status.resources");
+        assert_eq!(sample.cpu_percent, Some(25));
+        assert!(sample.memory_total_bytes.is_some());
+    }
+
+    #[tokio::test]
+    async fn command_replies_leave_resources_unset() {
+        let fixture = resources_fixture();
+        let resources = Arc::new(crate::resources::Sampler::with_reader(fixture));
+        let (c, _) = start_device_with_resources(resources).await;
+        assert!(status(&c).await.resources.as_option().is_some());
+        let reply = c
+            .set_volume(pinna_api::SetVolumeRequest {
+                percent: 12,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let status = reply
+            .into_view()
+            .to_owned_message()
+            .status
+            .into_option()
+            .unwrap();
+        assert!(status.resources.as_option().is_none());
+    }
+
     /// An updater over a temp dir with a fake `pinnactl` that runs `body`.
     struct Rig {
         dir: std::path::PathBuf,
@@ -5033,7 +5180,7 @@ echo '{"ok":false,"kind":"no_answer","message":"m","status":null,"detail":""}'"#
         // The same minute until something changes.
         assert_eq!(updater.plan(now).await, Some(at));
 
-        let (c, _) = start_device_full(updater.clone(), None, None, None, None, true).await;
+        let (c, _) = start_device_full(updater.clone(), None, None, None, None, true, None).await;
         updater.fire_automatic(SystemTime::now()).await;
         let u = wait_until_idle(&c).await;
         let last = u.last_install.as_option().unwrap();
@@ -5059,7 +5206,7 @@ echo '{"ok":false,"kind":"no_answer","message":"m","status":null,"detail":""}'"#
         updater.init_automatic(automatically(window_from(-60)));
         updater.check().await.unwrap();
         assert!(updater.plan(SystemTime::now()).await.is_some());
-        let (c, _) = start_device_full(updater.clone(), None, None, None, None, true).await;
+        let (c, _) = start_device_full(updater.clone(), None, None, None, None, true, None).await;
         updater.fire_automatic(SystemTime::now()).await;
         // The window ends before the install does.
         updater.set_automatic(automatically(window_from(120)));
@@ -5122,7 +5269,7 @@ echo '{"ok":false,"kind":"no_answer","message":"m","status":null,"detail":""}'"#
         // A running install finishes like the owner's: no restart by itself.
         updater.set_automatic(automatically(window_from(-60)));
         assert!(updater.plan(SystemTime::now()).await.is_some());
-        let (c, _) = start_device_full(updater.clone(), None, None, None, None, true).await;
+        let (c, _) = start_device_full(updater.clone(), None, None, None, None, true, None).await;
         updater.fire_automatic(SystemTime::now()).await;
         updater.set_automatic(crate::updates::Policy::default());
         finish_install(&rig);
@@ -5190,7 +5337,7 @@ echo '{"ok":false,"kind":"no_answer","message":"m","status":null,"detail":""}'"#
         updater.init_source(Source::Channel(UpdateChannel::Stable));
         updater.init_automatic(automatically(window_from(-60)));
         updater.check().await.unwrap();
-        let (c, _) = start_device_full(updater.clone(), None, None, None, None, false).await;
+        let (c, _) = start_device_full(updater.clone(), None, None, None, None, false, None).await;
         for attempt in 1..=3 {
             // The window that ran the last attempt is over before the next one.
             assert!(updater.plan(SystemTime::now()).await.is_some(), "{attempt}");
