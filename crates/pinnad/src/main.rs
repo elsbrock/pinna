@@ -30,6 +30,7 @@ mod people;
 mod people_api;
 mod recording;
 mod reminders;
+mod resources;
 mod satellites;
 mod secrets;
 mod sendspin;

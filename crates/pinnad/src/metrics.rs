@@ -1228,8 +1228,8 @@ fn filesystems(enc: &mut DescriptorEncoder, mounts: &str) -> fmt::Result {
         }
         // /proc/mounts escapes spaces in paths as \040.
         let path = mnt.replace("\\040", " ");
-        if let Some((size, avail)) = statvfs(&path) {
-            sizes.push((dev, mnt, fstype, size, avail));
+        if let Some(usage) = statvfs(&path) {
+            sizes.push((dev, mnt, fstype, usage.total, usage.available));
         }
     }
     fn labels<'a>(d: &'a str, m: &'a str, t: &'a str) -> Labels<'a> {
@@ -1253,9 +1253,22 @@ fn filesystems(enc: &mut DescriptorEncoder, mounts: &str) -> fmt::Result {
     )
 }
 
-// The field types differ by target: 32 bits on the satellite's armv7.
+/// The space a filesystem reports, in bytes. `used` is the occupied space; the
+/// root reserve is separate and is not part of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FsUsage {
+    pub total: u64,
+    pub used: u64,
+    pub available: u64,
+    pub reserved: u64,
+}
+
+/// The four filesystem values from `statvfs` that feed `Status.resources`
+/// (ADR 0020).
+///
+/// The field types differ by target: 32 bits on the satellite's armv7.
 #[allow(clippy::unnecessary_cast)]
-fn statvfs(path: &str) -> Option<(u64, u64)> {
+pub(crate) fn statvfs(path: &str) -> Option<FsUsage> {
     let c = std::ffi::CString::new(path).ok()?;
     let mut s = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     // SAFETY: a valid C string and a buffer statvfs fills on success.
@@ -1264,8 +1277,21 @@ fn statvfs(path: &str) -> Option<(u64, u64)> {
     }
     // SAFETY: statvfs returned 0, so it filled the buffer.
     let s = unsafe { s.assume_init() };
-    let frsize = s.f_frsize as u64;
-    Some((s.f_blocks as u64 * frsize, s.f_bavail as u64 * frsize))
+    Some(fs_usage(
+        s.f_blocks as u64,
+        s.f_frsize as u64,
+        s.f_bfree as u64,
+        s.f_bavail as u64,
+    ))
+}
+
+fn fs_usage(blocks: u64, frsize: u64, bfree: u64, bavail: u64) -> FsUsage {
+    FsUsage {
+        total: blocks.saturating_mul(frsize),
+        used: blocks.saturating_sub(bfree).saturating_mul(frsize),
+        available: bavail.saturating_mul(frsize),
+        reserved: bfree.saturating_sub(bavail).saturating_mul(frsize),
+    }
 }
 
 /// Traffic and errors per interface, without loopback.
@@ -2093,6 +2119,27 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
         assert_eq!(c.mic_frames_dropped.get(), 3);
         c.mic_dropped(5);
         assert_eq!(c.mic_frames_dropped.get(), 5);
+    }
+
+    #[test]
+    fn the_four_filesystem_values_match_the_measured_var_volume() {
+        // /var on the Echo Dot 5: blocks 45,863, frsize 4,096, bfree 13,461,
+        // bavail 10,972.
+        let usage = fs_usage(45_863, 4_096, 13_461, 10_972);
+        assert_eq!(usage.total, 187_854_848);
+        assert_eq!(usage.used, 132_718_592);
+        assert_eq!(usage.available, 44_941_312);
+        assert_eq!(usage.reserved, 10_194_944);
+        assert!(usage.used + usage.available <= usage.total);
+    }
+
+    #[test]
+    fn a_real_filesystem_has_values_and_a_missing_path_has_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let usage = statvfs(dir.path().to_str().unwrap()).expect("temp filesystem");
+        assert!(usage.total > 0);
+        assert!(usage.used + usage.available <= usage.total);
+        assert_eq!(statvfs("/this/path/does/not/exist"), None);
     }
 
     #[test]

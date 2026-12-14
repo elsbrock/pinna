@@ -125,11 +125,35 @@ if curl -fsS --max-time 10 "$web/" | grep -q '<div id="app">'; then
 else
   fail "dashboard on port 80"
 fi
-if curl -fsS --max-time 10 -H 'Content-Type: application/json' -d '{}' \
-     "$web/pinna.v1.DeviceService/GetStatus" | grep -q '"status"'; then
-  pass "GetStatus over the web listener"
+if reply=$(curl -fsS --max-time 10 -H 'Content-Type: application/json' -d '{}' \
+     "$web/pinna.v1.DeviceService/GetStatus"); then
+  if printf '%s' "$reply" | grep -q '"status"'; then
+    pass "GetStatus over the web listener"
+  else
+    fail "GetStatus over the web listener"
+  fi
 else
-  fail "GetStatus over the web listener"
+  fail "GetStatus request failed"
+  reply=""
+fi
+# Status.resources (ADR 0020). Protobuf JSON encodes uint64 as strings.
+if printf '%s' "$reply" | grep -Eq '"resources"[[:space:]]*:' &&
+   printf '%s' "$reply" | grep -Eq '"memoryTotalBytes"[[:space:]]*:[[:space:]]*"[1-9][0-9]*"' &&
+   printf '%s' "$reply" | grep -Eq '"userdataTotalBytes"[[:space:]]*:[[:space:]]*"[1-9][0-9]*"' &&
+   printf '%s' "$reply" | grep -Eq '"userdataUsedBytes"[[:space:]]*:[[:space:]]*"[0-9][0-9]*"' &&
+   printf '%s' "$reply" | grep -Eq '"userdataAvailableBytes"[[:space:]]*:[[:space:]]*"[0-9][0-9]*"' &&
+   printf '%s' "$reply" | grep -Eq '"sampledUnixMs"[[:space:]]*:[[:space:]]*"[1-9][0-9]*"'; then
+  pass "GetStatus carries resources memory, user data and a sample time"
+else
+  fail "GetStatus resources memory, user data and sample time"
+fi
+# CPU may be absent (for example a repeated sample with identical counters); when
+# present it is a JSON number from 0 to 100. Do not assume it is absent.
+cpu=$(printf '%s' "$reply" | sed -n 's/.*"cpuPercent"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
+if [ -z "$cpu" ] || { [ "$cpu" -ge 0 ] && [ "$cpu" -le 100 ]; }; then
+  pass "GetStatus resources CPU, when reported, is 0 to 100"
+else
+  fail "GetStatus resources cpuPercent $cpu"
 fi
 code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H 'Host: evil.example' "$web/")
 if [ "$code" = 421 ]; then pass "foreign Host refused (421)"; else fail "foreign Host got $code, not 421"; fi
