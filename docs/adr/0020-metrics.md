@@ -3,6 +3,11 @@
 Status: accepted (2026-11-16). Amends ADR 0005 (what the web listener serves
 and what anyone on the LAN can read).
 
+Amended 2026-12-13: the control API's `Status` carries a cached sample of the
+satellite's CPU, load, memory and `/var` user data for the sidebar. It reads the
+same `/proc` sources and `statvfs("/var")` that the host metrics described here
+use; `/metrics` is unchanged.
+
 ## Context
 
 - Health questions about a satellite (is it short of memory, did a bridge get
@@ -29,6 +34,11 @@ and what anyone on the LAN can read).
 - **pinnad reads the host itself**, from /proc and /sys, when scraped, with the
   `procfs` and `prometheus-client` crates. Nothing new goes into the image.
   The reads run off the async workers, which also run the voice path.
+  The control API samples the same `/proc` sources and `statvfs("/var")` for
+  `Status.resources`; that sample is cached for a few seconds and is not a second
+  metrics endpoint. The DATA indicator is Pinna's writable user-data volume
+  (`/var`) only; the visible percentage uses the used and available bytes, and
+  the tooltip also reports the root reserve.
 - **Host metrics are named and labelled as node_exporter names them**, so
   Grafana's node dashboards work: `node_uname_info`, `node_time_seconds`,
   `node_cpu_seconds_total`, `node_boot_time_seconds`, `node_load*`,
