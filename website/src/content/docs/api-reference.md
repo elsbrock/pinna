@@ -154,6 +154,9 @@ Returns one field, `status`: [`Status`](#status).
 Streams the state of the satellite: the current `Status`, then a new one
 after each change. The uptime and the timers' countdowns going on don't
 count as a change: each `Status` has them as they are when it is sent.
+The embedded `Status.resources` sample is refreshed for each message at most
+every 5 seconds. If a read fails, it can be the last sample, up to 30
+seconds old. The replies to commands do not carry it.
 
 The request is empty.
 
@@ -2937,6 +2940,22 @@ they are.
 | `source` | [`ReminderSource`](#remindersource) | How it was set or last changed. |
 | `revision` | `uint64` | Goes up with every change. An edit names the revision it was made on. |
 
+### Resources
+
+The satellite's CPU, load, memory and `/var` user-data resources, read from
+its own /proc and statvfs.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `cpu_percent` | optional `uint32` | The share of all CPU cores that was busy since the previous sample, 0 to 100. 100 means every core was busy. Time spent waiting for storage is not counted as busy. It can be unset when there is no usable previous sample. |
+| `load1` | optional `float` | The satellite's load average over the last minute, as /proc/loadavg reports it. It is unset when it can't be read. Load counts runnable and uninterruptible work, so it can be higher than the number of cores. |
+| `memory_total_bytes` | optional `uint64` | The memory the satellite can use, in bytes. |
+| `memory_available_bytes` | optional `uint64` | The memory that is free or can be reclaimed at once, in bytes: MemAvailable in /proc/meminfo. The difference from `memory_total_bytes` is the used memory. |
+| `sampled_unix_ms` | `uint64` | When the sample was taken, in milliseconds since the Unix epoch. It is advisory: a satellite's clock can be stale after a reset. The dashboard uses local receipt time for freshness and this field for ordering. |
+| `userdata_total_bytes` | optional `uint64` | The size of Pinna's writable user-data volume, `/var` on the satellite, in bytes. The read-only root and the static boot/system volumes are not included. Unset when the volume cannot be read. |
+| `userdata_available_bytes` | optional `uint64` | The space available to non-root users on that volume, in bytes: `f_bavail` times `f_frsize` from statvfs. |
+| `userdata_used_bytes` | optional `uint64` | The space actually used on that volume, in bytes: (`f_blocks` - `f_bfree`) times `f_frsize`. This does not include the root-reserved blocks; the reserve is `userdata_total_bytes - userdata_used_bytes - userdata_available_bytes`. |
+
 ### RingLight
 
 The ring as a light. The ring shows it while the satellite is Idle, below a
@@ -3183,6 +3202,7 @@ The state of the satellite.
 | `next_reminder` | [`NextReminder`](#nextreminder) | The reminder or alarm that comes due next in the satellite's time zone. Unset when none is set, and in Home Assistant mode. |
 | `call` | [`Call`](#call) | The call with another member of the satellite group. It is unset when there is none. The phase doesn't change during a call. |
 | `audio_output` | [`AudioOutputStatus`](#audiooutputstatus) | The output that plays and the 3.5 mm jack, as they are, not only as chosen with `Settings.audio_output`. It is unset on a satellite without a jack. |
+| `resources` | [`Resources`](#resources) | The satellite's CPU, load, memory and `/var` user-data resources. It is set only by GetStatus and WatchStatus; the replies to commands leave it unset. It is absent when the satellite cannot read any of the values, and individual fields are absent when their source could not be read. `sampled_unix_ms` says when the sample was taken. A new read runs at most every 5 seconds; if a read fails, the satellite can return the last sample for up to 30 seconds. |
 
 ### TimelineBatch
 
