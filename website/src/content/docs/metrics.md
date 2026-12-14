@@ -46,11 +46,16 @@ name first, as in
 or the device answers `421 Misdirected Request`.
 
 A scrape every 15 to 60 seconds is fine. The device reads the numbers when
-it's scraped.
+it's scraped. The dashboard's control API also samples the satellite's CPU,
+load, memory and `/var` user-data values for its satellite card, cached for a
+few seconds; `/metrics` stays the full source. The card's DATA value is the
+`/var` user-data volume only; it does not include the read-only image, temporary
+files or the root reserve.
 
 ## Host metrics
 
-The host metrics have the names and labels that node_exporter uses, so
+"Host" is node_exporter's term for the satellite's Linux machine. The host
+metrics have the names and labels that node_exporter uses, so
 Grafana's node_exporter dashboards, such as
 [Node Exporter Full](https://grafana.com/grafana/dashboards/1860), show them.
 Node Exporter Full shows uptime, CPU, load, memory, pressure, network and file
