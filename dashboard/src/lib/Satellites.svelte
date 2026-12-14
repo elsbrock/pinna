@@ -13,7 +13,7 @@
   import Device from "./Device.svelte";
   import { device, errorSentence } from "./device.svelte.ts";
   import Icon from "./Icon.svelte";
-  import { displayName, satelliteLink, satelliteModel } from "./view.ts";
+  import { displayName, health, healthWord, resourcesText, satelliteLink, satelliteModel } from "./view.ts";
 
   let {
     anchor,
@@ -27,7 +27,7 @@
     /** Over the sidebar's device box, growing upward from it, or below the app bar's name. */
     placement: "box" | "down";
     /** This satellite's row in the box: what the device box shows. */
-    current?: Snippet;
+    current?: Snippet<[string]>;
     /** Offer a link to the overview: on phones the name that opens this was that link. */
     overview?: boolean;
     onclose: () => void;
@@ -39,6 +39,8 @@
     | { state: "failed"; why: string };
 
   const s = $derived(device.status);
+  const line = $derived(health(s, device.link, device.offlineSince, device.restarting));
+  const resources = $derived(resourcesText(device.resourcesState, device.link, performance.now()));
   let found = $state<Found>({ state: "looking" });
   let pop = $state<HTMLElement>();
   let place = $state("");
@@ -196,9 +198,18 @@
     {/each}
   {/if}
 
-  {#if placement === "box" && current}
+  {#if placement === "box" && current && s}
     <hr class="pn-pop-sep" />
-    <button class="pn-ident" type="button" aria-expanded="true" onclick={() => close(true)}>{@render current()}</button>
+    <button
+      class="pn-ident"
+      type="button"
+      aria-label="Close the satellite list; this satellite is {displayName(s)}, {healthWord(line)}. {resources.aria}"
+      aria-describedby="ident-resources-switcher"
+      aria-expanded="true"
+      onclick={() => close(true)}
+    >
+      {@render current("ident-resources-switcher")}
+    </button>
   {/if}
 
   {#if overview}

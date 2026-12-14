@@ -4,6 +4,7 @@ import type { Effect } from "../../../design/ring.ts";
 import type {
   CalibrationEvent,
   GetUpdatesResponse,
+  Resources,
   Satellite,
   Security,
   Settings,
@@ -227,6 +228,261 @@ export function fileSize(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
   if (bytes >= 1024) return `${Math.round(bytes / 1024)} KiB`;
   return `${bytes} bytes`;
+}
+
+/** Exactly this old is stale; one millisecond younger is fresh. */
+const RESOURCES_STALE_MS = 30_000;
+/** A satellite clock within this of the browser's is plausible enough to judge. */
+const RESOURCES_CLOCK_PLAUSIBLE_MS = 24 * 60 * 60 * 1_000;
+/** An uptime that drops by more than this is a new boot, not a rounding wobble. */
+const RESOURCES_UPTIME_TOLERANCE = 5n;
+
+/** The resources sample the page keeps, with the local time it arrived (ADR 0020). */
+export type ResourcesState = {
+  resources: Resources | null;
+  uptime: bigint;
+  version: string;
+  receivedAtMono: number;
+  streamEpoch: number;
+  lastWatchSeq: number;
+};
+
+export type ResourcesReason = "offline" | "stale" | "zero" | "old" | null;
+
+export type ResourcesText =
+  | {
+      kind: "values" | "cpu-missing";
+      cpu: string;
+      ram: string;
+      data: string;
+      title: string;
+      aria: string;
+      details: string;
+    }
+  | {
+      kind: "note";
+      note: string;
+      title: string;
+      aria: string;
+      details: string;
+    };
+
+/**
+ * Fold a Status into the resources state. `watch` messages may carry a sample;
+ * `ping` replies carry one only when no watch message arrived after the request;
+ * `command` replies carry none and are used only to notice a new boot. A new
+ * boot or `pinnad` restart clears the old sample before the new one is accepted.
+ */
+export function mergeResources(
+  prev: ResourcesState | null,
+  status: Status | undefined,
+  link: Link,
+  streamEpoch: number,
+  source: "watch" | "ping" | "command",
+  seq: number,
+  nowMono: number,
+  wallNow: number,
+): ResourcesState | null {
+  if (!status || link !== "live") return null;
+  // A ping from an older request must not put back what a newer watch had.
+  if (source === "ping" && prev !== null && prev.streamEpoch === streamEpoch && prev.lastWatchSeq > seq) {
+    return prev;
+  }
+  // A ping that belongs to a previous stream cannot seed the new one.
+  if (source === "ping" && prev && prev.streamEpoch !== streamEpoch) return prev;
+
+  const sameEpoch = prev !== null && prev.streamEpoch === streamEpoch;
+  const reset =
+    sameEpoch &&
+    prev !== null &&
+    (status.version !== prev.version || status.uptimeSeconds + RESOURCES_UPTIME_TOLERANCE < prev.uptime);
+  const base = sameEpoch && !reset ? prev : null;
+
+  if (source === "command") {
+    return {
+      resources: reset ? null : (base?.resources ?? null),
+      uptime: status.uptimeSeconds,
+      version: status.version,
+      receivedAtMono: reset ? nowMono : (base?.receivedAtMono ?? nowMono),
+      streamEpoch,
+      lastWatchSeq: Math.max(prev?.lastWatchSeq ?? 0, seq),
+    };
+  }
+
+  const candidate = status.resources;
+  let resources = base?.resources ?? null;
+  let receivedAtMono = base?.receivedAtMono ?? nowMono;
+  if (candidate && usableSample(candidate, wallNow)) {
+    // The server's 5 second cache repeats the same sample: keep the earlier
+    // receipt so the page does not make it look younger than it is.
+    const same = resources?.sampledUnixMs === candidate.sampledUnixMs;
+    resources = candidate;
+    if (!same) receivedAtMono = nowMono;
+  }
+  return {
+    resources,
+    uptime: status.uptimeSeconds,
+    version: status.version,
+    receivedAtMono,
+    streamEpoch,
+    lastWatchSeq: source === "watch" ? seq : (base?.lastWatchSeq ?? 0),
+  };
+}
+
+/**
+ * Apply a GetStatus reply only if the stream that requested it is still current
+ * (`#run` can restart the stream while the request is in flight).
+ */
+export function applyPing(
+  prev: ResourcesState | null,
+  status: Status | undefined,
+  link: Link,
+  requestEpoch: number,
+  streamEpoch: number,
+  seq: number,
+  nowMono: number,
+  wallNow: number,
+): ResourcesState | null {
+  if (requestEpoch !== streamEpoch || link !== "live") return prev;
+  return mergeResources(prev, status, link, requestEpoch, "ping", seq, nowMono, wallNow);
+}
+
+/**
+ * A failed GetStatus only takes the page offline when its request still belongs
+ * to the current stream; an old stream's failure must not abort a healthy one.
+ */
+export function pingFailureApplies(requestEpoch: number, streamEpoch: number): boolean {
+  return requestEpoch === streamEpoch;
+}
+
+/** A sample with a usable time: not zero, and not old when the clock is plausible. */
+function usableSample(resources: Resources, wallNow: number): boolean {
+  const sampled = resources.sampledUnixMs;
+  if (sampled <= 0n) return false;
+  if (sampled > BigInt(Number.MAX_SAFE_INTEGER)) return false;
+  const ms = Number(sampled);
+  // A stale RTC says nothing about age; local receipt time decides instead.
+  if (Math.abs(wallNow - ms) > RESOURCES_CLOCK_PLAUSIBLE_MS) return true;
+  return wallNow - ms < RESOURCES_STALE_MS;
+}
+
+/** How old the last accepted sample is. `receivedAtMono` is `performance.now()`. */
+export function resourcesAge(
+  state: ResourcesState | null,
+  nowMono: number,
+): { fresh: boolean; ageMs: number; reason: ResourcesReason } {
+  if (!state || !state.resources) return { fresh: false, ageMs: Infinity, reason: null };
+  if (state.resources.sampledUnixMs <= 0n) return { fresh: false, ageMs: Infinity, reason: "zero" };
+  const ageMs = Math.max(0, nowMono - state.receivedAtMono);
+  if (ageMs >= RESOURCES_STALE_MS) return { fresh: false, ageMs, reason: "stale" };
+  return { fresh: true, ageMs, reason: null };
+}
+
+/**
+ * The CPU/MEM/DATA row or its visible no-data note. The values are percentages;
+ * the accessible description carries the bytes, load and sample age (ADR 0020).
+ */
+export function resourcesText(state: ResourcesState | null, link: Link, nowMono: number): ResourcesText {
+  if (link !== "live") return resourcesNote("CPU/MEM/DATA unavailable", "The satellite is not reachable.");
+  if (!state?.resources) {
+    return resourcesNote("No CPU/MEM/DATA", "The satellite did not report CPU/MEM/DATA.");
+  }
+  const age = resourcesAge(state, nowMono);
+  if (!age.fresh) {
+    return resourcesNote("CPU/MEM/DATA unavailable", "The last CPU/MEM/DATA sample is not current.");
+  }
+
+  const cpu = cpuText(state.resources.cpuPercent);
+  const ram = ramText(state.resources);
+  const data = dataText(state.resources);
+  const details = [
+    ram.detail === "" ? "" : `MEM: ${ram.detail}`,
+    data.detail === "" ? "" : `user data: ${data.detail}`,
+    loadDetail(state.resources.load1),
+    ageDetail(age.ageMs),
+  ]
+    .filter((part) => part !== "")
+    .join("; ");
+  const cpuAria = cpu.percent === null ? "CPU not available" : `CPU ${cpu.percent} percent of all cores`;
+  const ramAria = ram.percent === null ? "MEM not available" : `MEM ${ram.percent} percent`;
+  const dataAria =
+    data.percent === null ? "user data not available" : `user data ${data.percent} percent used`;
+  return {
+    kind: cpu.percent === null ? "cpu-missing" : "values",
+    cpu: cpu.text,
+    ram: ram.text,
+    data: data.text,
+    title: `${details}.`,
+    aria: `${cpuAria}, ${ramAria}, ${dataAria}.`,
+    details: `${details}.`,
+  };
+}
+
+function resourcesNote(note: string, reason: string): ResourcesText {
+  return { kind: "note", note, title: reason, aria: `${note}.`, details: reason };
+}
+
+function cpuText(value: number | undefined): { text: string; percent: number | null } {
+  if (value === undefined || !Number.isFinite(value)) return { text: "—", percent: null };
+  const percent = Math.min(100, Math.max(0, Math.round(value)));
+  return { text: `${percent}%`, percent };
+}
+
+function ramText(resources: Resources): { text: string; percent: number | null; detail: string } {
+  const total = resources.memoryTotalBytes;
+  const available = resources.memoryAvailableBytes;
+  if (total === undefined || total <= 0n || available === undefined) {
+    return { text: "—", percent: null, detail: "" };
+  }
+  const used = total > available ? total - available : 0n;
+  const usedBytes = safeBytes(used);
+  const totalBytes = safeBytes(total);
+  if (usedBytes === null || totalBytes === null) return { text: "—", percent: null, detail: "" };
+  // One rounding rule for CPU, MEM and DATA: the nearest whole percent.
+  const percent = Math.min(100, Math.max(0, Number((used * 100n + total / 2n) / total)));
+  const detail = `${fileSize(usedBytes)} used of ${fileSize(totalBytes)}`;
+  return { text: `${percent}%`, percent, detail };
+}
+
+function dataText(resources: Resources): { text: string; percent: number | null; detail: string } {
+  const total = resources.userdataTotalBytes;
+  const used = resources.userdataUsedBytes;
+  const available = resources.userdataAvailableBytes;
+  if (total === undefined || used === undefined || available === undefined) {
+    return { text: "—", percent: null, detail: "" };
+  }
+  if (total <= 0n || used < 0n || available < 0n) {
+    return { text: "—", percent: null, detail: "" };
+  }
+  const totalBytes = safeBytes(total);
+  const usedBytes = safeBytes(used);
+  const availableBytes = safeBytes(available);
+  const sum = used + available;
+  if (totalBytes === null || usedBytes === null || availableBytes === null || sum <= 0n) {
+    return { text: "—", percent: null, detail: "" };
+  }
+  // DATA is used / (used + available), the same figure as df's Use%.
+  const percent = Math.min(100, Math.max(0, Number((used * 100n + sum / 2n) / sum)));
+  const reserved = total > sum ? total - sum : 0n;
+  const reservedBytes = safeBytes(reserved) ?? 0;
+  const detail =
+    `${fileSize(usedBytes)} used, ${fileSize(reservedBytes)} reserved for root, ` +
+    `${fileSize(availableBytes)} free of ${fileSize(totalBytes)}`;
+  return { text: `${percent}%`, percent, detail };
+}
+
+function safeBytes(value: bigint): number | null {
+  if (value < 0n || value > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  return Number(value);
+}
+
+function loadDetail(load: number | undefined): string {
+  return load === undefined || !Number.isFinite(load) ? "" : `load ${load.toFixed(2)}`;
+}
+
+function ageDetail(ageMs: number): string {
+  const seconds = Math.floor(Math.max(0, ageMs) / 1_000);
+  return seconds === 0 ? "sampled just now" : `sampled ${seconds} s ago`;
 }
 
 /** Why a phrase can't be added, or null. Counts characters, not UTF-16 units. */

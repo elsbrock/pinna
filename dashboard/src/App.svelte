@@ -14,7 +14,7 @@
   import { wifi } from "./lib/wifi.svelte.ts";
   import WifiTrial from "./lib/WifiTrial.svelte";
   import { discussionUrl } from "./lib/report.ts";
-  import { displayName, DOCS, hasUsb, health, healthWord, ringEffect } from "./lib/view.ts";
+  import { displayName, DOCS, hasUsb, health, healthWord, resourcesText, ringEffect } from "./lib/view.ts";
   import Assistant from "./pages/assistant/Assistant.svelte";
   import Conversation from "./pages/assistant/Conversation.svelte";
   import BabyMonitorPage from "./pages/assistant/BabyMonitorPage.svelte";
@@ -40,6 +40,7 @@
   const s = $derived(device.status);
   const usb = $derived(hasUsb(s?.model ?? ""));
   const line = $derived(health(s, device.link, device.offlineSince, device.restarting));
+  const resources = $derived(resourcesText(device.resourcesState, device.link, performance.now()));
   const ring = $derived(ringEffect(s, device.link, device.testStep));
   const page = $derived(pageOf(router.path));
   const groups = [...new Set(SECTIONS.map((x) => x.group))];
@@ -64,12 +65,31 @@
 </script>
 
 <!-- What the device box shows, and the switcher's row for this satellite. -->
-{#snippet identity()}
+{#snippet identity(detailsId: string)}
   {#if s}
     <Device model={s.model} effect={ring} frame={device.ring} width={48} label="Ring: {ring.replace('-', ' ')}" />
     <span class="pn-ident-name" title={displayName(s)}>{displayName(s)}</span>
     <span class="pn-health" data-tone={line.tone} title={line.text}>{isStandalone(s) ? "Standalone" : "Home Assistant"}</span>
+    {#if resources.kind === "note"}
+      <span class="pn-ident-stats-note pn-type-micro" aria-hidden="true">{resources.note}</span>
+    {:else}
+      <span class="pn-ident-stats" title={resources.title} aria-hidden="true">
+        <span class="pn-ident-stat">
+          <span class="pn-ident-stat-label pn-type-micro">CPU</span>
+          <span class="pn-ident-stat-value pn-type-micro-data">{resources.cpu}</span>
+        </span>
+        <span class="pn-ident-stat">
+          <span class="pn-ident-stat-label pn-type-micro">MEM</span>
+          <span class="pn-ident-stat-value pn-type-micro-data">{resources.ram}</span>
+        </span>
+        <span class="pn-ident-stat">
+          <span class="pn-ident-stat-label pn-type-micro">DATA</span>
+          <span class="pn-ident-stat-value pn-type-micro-data">{resources.data}</span>
+        </span>
+      </span>
+    {/if}
     <Icon name="chevron-down" class="pn-icon pn-ident-chev" />
+    <span id={detailsId} class="sr">{resources.details}</span>
   {/if}
 {/snippet}
 
@@ -113,12 +133,13 @@
         bind:this={sideButton}
         class="pn-ident"
         type="button"
-        aria-label="Switch satellite: {displayName(s)}, {healthWord(line)}"
+        aria-label="Switch satellite: {displayName(s)}, {healthWord(line)}. {resources.aria}"
+        aria-describedby="ident-resources-side"
         aria-haspopup="dialog"
         aria-expanded={switcher === "side"}
         onclick={() => toggle("side")}
       >
-        {@render identity()}
+        {@render identity("ident-resources-side")}
       </button>
     {:else}
       <span class="pn-skeleton ident-skeleton"></span>
@@ -472,7 +493,7 @@
       margin-bottom: 6px;
     }
     .ident-skeleton {
-      height: 64px;
+      height: 81px;
     }
     .side-foot {
       display: flex;
