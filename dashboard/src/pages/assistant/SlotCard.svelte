@@ -1,10 +1,11 @@
 <!-- One slot of a standalone request: its connection and its model, or for
      text-to-speech its voice. Saving checks it with the provider first; a
-     check never sends a prompt. The brain has Advanced settings, and
-     text-to-speech plays a sample. -->
+     check never sends a prompt. The brain and text-to-speech have Advanced
+     settings, and text-to-speech plays a sample. -->
 <script lang="ts">
   import { assistant } from "../../lib/assistant.svelte.ts";
   import {
+    chars,
     connectionAddress,
     errorSlot,
     failureText,
@@ -14,11 +15,25 @@
     servesSlot,
     slotLines,
     slotName,
+    TTS_FORMAT,
+    TTS_FORMAT_OPTIONS,
+    TTS_INSTRUCTIONS_MAX,
+    TTS_SPEED_MAX,
+    TTS_SPEED_MIN,
+    TTS_SPEED_STEP,
+    TTS_SPEED_NORMAL,
+    ttsOptionsEqual,
+    ttsInstructionsCanSave,
+    ttsLoadedSpeed,
+    ttsOptionsOf,
+    ttsSpeed,
+    ttsSpeedText,
   } from "../../lib/assistant.ts";
   import { device } from "../../lib/device.svelte.ts";
   import Group from "../../lib/Group.svelte";
   import Dropdown from "../../lib/Dropdown.svelte";
   import Icon from "../../lib/Icon.svelte";
+  import InstructionsField from "../../lib/InstructionsField.svelte";
   import SuggestInput from "../../lib/SuggestInput.svelte";
   import BrainAdvanced from "./BrainAdvanced.svelte";
 
@@ -50,11 +65,20 @@
   let connection = $state("");
   let model = $state("");
   let speechModel = $state("");
+  let speed = $state(TTS_SPEED_NORMAL);
+  let format = $state(String(TTS_FORMAT.mp3));
+  let instructions = $state("");
   $effect(() => {
     if (touched) return;
     connection = choice?.connection ?? options[0]?.id ?? "";
     model = choice?.model ?? "";
     speechModel = choice?.speechModel ?? "";
+    const stored = ttsOptionsOf(choice?.tts);
+    // Keep an off-step stored speed as it is. The slider steps only when the
+    // owner moves it, so a voice-only save doesn't round 137 to 135.
+    speed = ttsLoadedSpeed(choice?.tts);
+    format = String(stored.format);
+    instructions = stored.instructions;
   });
   const edited = () => {
     touched = true;
@@ -74,11 +98,25 @@
   });
   // A preset that names its own model (OpenClaw) takes none.
   const fixedModel = $derived(slot.key === "brain" ? (presetOf(connection)?.model ?? "") : "");
+  const ttsTake = $derived(slot.key === "tts" && !!preset?.ttsAdvanced);
+  const ttsDraft = $derived({
+    speedPercent: speed,
+    format: Number(format),
+    instructions,
+  });
+  const speedPct = $derived(
+    Math.min(100, Math.max(0, ((speed - TTS_SPEED_MIN) / (TTS_SPEED_MAX - TTS_SPEED_MIN)) * 100)),
+  );
+  const ttsSame = $derived(slot.key !== "tts" || ttsOptionsEqual(choice?.tts, ttsDraft));
+  const storedInstructions = $derived(ttsOptionsOf(choice?.tts).instructions);
+  const instructionsCanSave = $derived(ttsInstructionsCanSave(instructions, storedInstructions));
+  const instructionsOverLimit = $derived(!instructionsCanSave);
   const unchanged = $derived(
     !!choice &&
       choice.connection === connection &&
       choice.model === model.trim() &&
-      choice.speechModel === speechModel.trim(),
+      choice.speechModel === speechModel.trim() &&
+      ttsSame,
   );
   const id = $derived(`slot-${slot.key}`);
 
@@ -102,6 +140,7 @@
       connection,
       fixedModel ? "" : model.trim(),
       slot.key === "tts" ? speechModel.trim() : "",
+      slot.key === "tts" ? { speedPercent: speed, format: Number(format), instructions } : undefined,
     );
     checking = false;
     if (!error) touched = false;
@@ -122,6 +161,7 @@
   }
 
   let advanced = $state(false);
+  let ttsOpen = $state(false);
 </script>
 
 <Group title={slot.name}>
@@ -238,12 +278,87 @@
         <button
           class="pn-btn pn-btn-primary"
           type="submit"
-          disabled={!live || assistant.busy || !connection || (!fixedModel && !model.trim())}
+          disabled={!live ||
+            assistant.busy ||
+            !connection ||
+            (!fixedModel && !model.trim()) ||
+            (ttsTake && instructionsOverLimit)}
         >
           {checking ? "Checking…" : unchanged ? "Check again" : "Save and check"}
         </button>
       </div>
     </form>
+  {/if}
+
+  {#if ttsTake}
+    <button
+      class="pn-row"
+      type="button"
+      aria-expanded={ttsOpen}
+      aria-controls="tts-advanced"
+      onclick={() => (ttsOpen = !ttsOpen)}
+    >
+      <span class="pn-row-text">
+        <span class="pn-row-label">Advanced</span>
+        <span class="pn-row-hint">How fast the voice speaks, the audio format, and how it should deliver the words</span>
+      </span>
+      <Icon name={ttsOpen ? "chevron-down" : "chevron-right"} class="pn-icon pn-row-chev" />
+    </button>
+    {#if ttsOpen}
+      <div id="tts-advanced" role="group" aria-label="Text-to-speech Advanced settings">
+        <div class="pn-row tts-pair">
+          <div class="tts-pair-col">
+            <label class="pn-row-label" for="tts-format">Format</label>
+            <Dropdown
+              id="tts-format"
+              value={format}
+              options={[...TTS_FORMAT_OPTIONS]}
+              disabled={!live}
+              choose={(v) => {
+                format = v;
+                touched = true;
+                error = null;
+              }}
+            />
+          </div>
+          <div class="tts-pair-col">
+            <div class="tts-speed-head">
+              <label class="pn-row-label" for="tts-speed">Speed</label>
+              <output id="tts-speed-value" class="tts-speed-value" aria-hidden="true">{ttsSpeedText(speed)}</output>
+            </div>
+            <input
+              id="tts-speed"
+              class="tts-speed-range"
+              type="range"
+              min={TTS_SPEED_MIN}
+              max={TTS_SPEED_MAX}
+              step={TTS_SPEED_STEP}
+              value={speed}
+              aria-valuetext={ttsSpeedText(speed)}
+              style:--pct="{speedPct}%"
+              disabled={!live}
+              oninput={(e) => {
+                speed = ttsSpeed(Number(e.currentTarget.value));
+                touched = true;
+                error = null;
+              }}
+            />
+          </div>
+        </div>
+        <div class="pn-row is-stack tts-instructions">
+          <InstructionsField
+            id="tts-instructions"
+            label="Delivery instructions"
+            bind:value={instructions}
+            max={TTS_INSTRUCTIONS_MAX}
+            hint="Additional instructions to control the voice of the generated audio. Some services ignore or refuse that."
+            disabled={!live}
+            allowOver={ttsTake && instructionsCanSave && chars(instructions) > TTS_INSTRUCTIONS_MAX}
+            oninput={edited}
+          />
+        </div>
+      </div>
+    {/if}
   {/if}
 
   {#if slot.key === "tts"}
@@ -331,5 +446,107 @@
   .is-danger {
     color: var(--danger);
     font-weight: 650;
+  }
+  .tts-pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+    gap: var(--space-4);
+  }
+  .tts-pair :global(.pn-select-wrap) {
+    align-self: stretch;
+    width: 100%;
+    max-width: none;
+  }
+  .tts-pair :global(.pn-select) {
+    width: 100%;
+  }
+  .tts-pair-col {
+    display: grid;
+    grid-template-rows: 32px auto;
+    gap: 6px;
+    min-width: 0;
+  }
+  .tts-speed-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+  .tts-speed-value {
+    font-family: var(--font-mono);
+    font-size: 28px;
+    line-height: 32px;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    min-width: 3ch;
+  }
+  .tts-speed-range {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 24px;
+    margin: 0;
+    background: transparent;
+    cursor: pointer;
+  }
+  .tts-speed-range::-webkit-slider-runnable-track {
+    height: 6px;
+    border-radius: 999px;
+    background: linear-gradient(to right, var(--signal) var(--pct, 50%), var(--surface-sunken) var(--pct, 50%));
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .tts-speed-range::-moz-range-track {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--surface-sunken);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .tts-speed-range::-moz-range-progress {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--signal);
+  }
+  .tts-speed-range::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 20px;
+    height: 20px;
+    margin-top: -7px;
+    box-sizing: border-box;
+    border-radius: 50%;
+    border: 2px solid var(--signal);
+    background: var(--surface-raised);
+  }
+  .tts-speed-range::-moz-range-thumb {
+    width: 20px;
+    height: 20px;
+    box-sizing: border-box;
+    border-radius: 50%;
+    border: 2px solid var(--signal);
+    background: var(--surface-raised);
+  }
+  .tts-speed-range:focus-visible {
+    outline: none;
+  }
+  .tts-speed-range:focus-visible::-webkit-slider-thumb {
+    box-shadow: var(--focus-ring);
+  }
+  .tts-speed-range:focus-visible::-moz-range-thumb {
+    box-shadow: var(--focus-ring);
+  }
+  .tts-speed-range:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .tts-instructions :global(.pn-field) {
+    width: 100%;
+  }
+  @media (max-width: 640px) {
+    .tts-pair {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 </style>

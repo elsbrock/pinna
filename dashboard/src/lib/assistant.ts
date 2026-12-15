@@ -7,6 +7,7 @@ import type {
   McpServerCredential,
   Preset,
   ProviderConnection,
+  TtsOptions,
 } from "../gen/pinna/v1/assistant_pb.ts";
 import type { AssistantStatus, Status } from "../gen/pinna/v1/device_pb.ts";
 import type { Tone } from "./view.ts";
@@ -265,6 +266,86 @@ export function usedBy(view: Assistant, id: string): SlotKey[] {
 /** "the brain", "speech-to-text and the brain": slots inside a sentence. */
 export function slotWords(keys: SlotKey[]): string {
   return list(keys.map((k) => (k === "brain" ? "the brain" : SLOTS.find((s) => s.key === k)!.name.toLowerCase())));
+}
+
+/** The text-to-speech speed the slider offers: 50 to 200 percent, in fives. */
+export const TTS_SPEED_MIN = 50;
+export const TTS_SPEED_MAX = 200;
+export const TTS_SPEED_STEP = 5;
+export const TTS_SPEED_NORMAL = 100;
+/** The dashboard's instruction field: 500 characters. The satellite stores up to 4,096. */
+export const TTS_INSTRUCTIONS_MAX = 500;
+
+// pinna.v1.TtsFormat values (a generated TS enum, which `node --test` cannot load).
+export const TTS_FORMAT = { unspecified: 0, mp3: 1 } as const;
+
+/** The formats the dashboard offers. */
+export const TTS_FORMAT_OPTIONS: readonly { id: string; label: string }[] = [
+  { id: String(TTS_FORMAT.mp3), label: "MP3" },
+];
+
+/** A vetted speed, kept inside the slider's range and step. */
+export function ttsSpeed(value: number): number {
+  const bounded = Math.min(TTS_SPEED_MAX, Math.max(TTS_SPEED_MIN, Math.round(value)));
+  return TTS_SPEED_MIN + Math.round((bounded - TTS_SPEED_MIN) / TTS_SPEED_STEP) * TTS_SPEED_STEP;
+}
+
+/** The speed as the slider reads it: a two-decimal multiplier. */
+export function ttsSpeedText(value: number): string {
+  return (value / 100).toFixed(2);
+}
+
+/** The speed the form starts with: the stored value as it is. Only the
+ *  slider's own input steps it, so a voice-only save keeps a value such as
+ *  137 instead of rounding it. */
+export function ttsLoadedSpeed(stored: Pick<TtsOptions, "speedPercent"> | undefined): number {
+  return stored?.speedPercent || TTS_SPEED_NORMAL;
+}
+
+/** The draft's Advanced settings, with the satellite's defaults filled in. */
+export type TtsDraft = { speedPercent: number; format: number; instructions: string };
+
+export function ttsOptionsOf(
+  options: Pick<TtsOptions, "speedPercent" | "format" | "instructions"> | undefined,
+): TtsDraft {
+  return {
+    speedPercent: ttsLoadedSpeed(options),
+    format: options?.format || TTS_FORMAT.mp3,
+    instructions: options?.instructions ?? "",
+  };
+}
+
+/** Whether the form still shows what the satellite stored. */
+export function ttsOptionsEqual(
+  stored: Pick<TtsOptions, "speedPercent" | "format" | "instructions"> | undefined,
+  draft: TtsDraft,
+): boolean {
+  const before = ttsOptionsOf(stored);
+  return (
+    before.speedPercent === draft.speedPercent &&
+    before.format === draft.format &&
+    before.instructions === draft.instructions
+  );
+}
+
+/** Why the delivery instructions can't be saved, or null when they can. */
+export function ttsInstructionsProblem(text: string): string | null {
+  return chars(text) > TTS_INSTRUCTIONS_MAX
+    ? `The delivery instructions are at most ${TTS_INSTRUCTIONS_MAX} characters.`
+    : null;
+}
+
+/** Whether the form may save the instructions. A longer value that came
+ *  from another client may stay while it isn't edited, so the owner can
+ *  change the rest of the voice without shortening it. */
+export function ttsInstructionsCanSave(text: string, stored: string | undefined): boolean {
+  return chars(text) <= TTS_INSTRUCTIONS_MAX || text === (stored ?? "");
+}
+
+/** Whether the text-to-speech preset takes Advanced settings: it speaks OpenAI's API. */
+export function ttsAdvanced(view: Pick<Assistant, "tts" | "connections" | "presets">): boolean {
+  const connection = view.connections.find((c) => c.id === view.tts?.connection);
+  return !!view.presets.find((p) => p.id === connection?.preset)?.ttsAdvanced;
 }
 
 /** The preset of the brain's connection, while a brain is chosen. */

@@ -1,13 +1,15 @@
 //! The OpenAI-compatible text-to-speech adapter: `POST {base}/audio/speech`
 //! (ADR 0017 §"The pipeline").
 //!
-//! The JSON body carries the model, the voice, the text and `mp3`. The audio
-//! is streamed, so the request only waits for the response headers.
+//! The JSON body carries the model, the voice, the text, the speed, the
+//! format and the delivery instructions. The audio is streamed, so the
+//! request only waits for the response headers.
 
 use futures_core::future::BoxFuture;
 use serde::Serialize;
 
 use crate::{
+    config::{TtsFormat, TtsOptions},
     error::{ProviderError, Slot},
     http::Endpoint,
     reply::{AudioBody, AudioKind, SpeechAudio},
@@ -19,6 +21,9 @@ pub struct OpenAiTts {
     endpoint: Endpoint,
     model: String,
     voice: String,
+    speed_percent: u16,
+    format: TtsFormat,
+    instructions: String,
 }
 
 #[derive(Serialize)]
@@ -26,15 +31,25 @@ struct Request<'a> {
     model: &'a str,
     voice: &'a str,
     input: &'a str,
+    speed: f32,
     response_format: &'static str,
+    instructions: &'a str,
 }
 
 impl OpenAiTts {
-    pub fn new(endpoint: Endpoint, model: impl Into<String>, voice: impl Into<String>) -> Self {
+    pub fn new(
+        endpoint: Endpoint,
+        model: impl Into<String>,
+        voice: impl Into<String>,
+        options: TtsOptions,
+    ) -> Self {
         Self {
             endpoint,
             model: model.into(),
             voice: voice.into(),
+            speed_percent: options.speed_percent,
+            format: options.format,
+            instructions: options.instructions,
         }
     }
 }
@@ -47,7 +62,9 @@ impl Tts for OpenAiTts {
                 model: &self.model,
                 voice: &self.voice,
                 input: text,
-                response_format: "mp3",
+                speed: f32::from(self.speed_percent) / 100.0,
+                response_format: self.format.wire_name(),
+                instructions: &self.instructions,
             });
             let response = self.endpoint.send(request, Slot::Tts).await?;
             Ok(SpeechAudio {
@@ -86,7 +103,7 @@ mod tests {
             PresetId::OpenAi,
             || true,
         );
-        OpenAiTts::new(endpoint, "tts-1", "nova")
+        OpenAiTts::new(endpoint, "tts-1", "nova", TtsOptions::default())
     }
 
     #[tokio::test]
@@ -108,7 +125,44 @@ mod tests {
         assert_eq!(sent["model"], "tts-1");
         assert_eq!(sent["voice"], "nova");
         assert_eq!(sent["input"], "Hello there.");
+        assert_eq!(sent["speed"], 1.0);
         assert_eq!(sent["response_format"], "mp3");
+        assert_eq!(sent["instructions"], "");
+    }
+
+    #[tokio::test]
+    async fn the_options_reach_the_body() {
+        let server = FakeServer::start().await;
+        server.script(
+            Method::POST,
+            "/audio/speech",
+            FakeResponse::new(StatusCode::OK, "audio"),
+        );
+        let endpoint = Endpoint::new(
+            client(ClientKind::Provider { read: None }),
+            &server.url(""),
+            Auth::Bearer(Secret::new("sk-tts")),
+            PresetId::OpenAi,
+            || true,
+        );
+        let tts = OpenAiTts::new(
+            endpoint,
+            "tts-1",
+            "nova",
+            TtsOptions {
+                speed_percent: 150,
+                format: TtsFormat::Mp3,
+                instructions: "Speak warmly.".into(),
+            },
+        );
+
+        tts.speak("Hello there.").await.unwrap();
+
+        let sent: serde_json::Value =
+            serde_json::from_slice(&server.requests().last().unwrap().body).unwrap();
+        assert_eq!(sent["speed"], 1.5);
+        assert_eq!(sent["response_format"], "mp3");
+        assert_eq!(sent["instructions"], "Speak warmly.");
     }
 
     #[tokio::test]
