@@ -44,6 +44,21 @@ import {
   toolReach,
   toolsOff,
   toolTopics,
+  TTS_FORMAT,
+  TTS_FORMAT_OPTIONS,
+  TTS_INSTRUCTIONS_MAX,
+  TTS_SPEED_MAX,
+  TTS_SPEED_MIN,
+  TTS_SPEED_NORMAL,
+  TTS_SPEED_STEP,
+  ttsAdvanced,
+  ttsInstructionsCanSave,
+  ttsInstructionsProblem,
+  ttsLoadedSpeed,
+  ttsOptionsEqual,
+  ttsOptionsOf,
+  ttsSpeed,
+  ttsSpeedText,
   usedBy,
   webSearchBlocked,
   webSearchNote,
@@ -92,6 +107,7 @@ const preset = (id: string, over: Partial<Preset> = {}): Preset => ({
   thinking: false,
   ttsModel: "",
   webSearch: false,
+  ttsAdvanced: false,
   ...over,
 });
 const view = (over: Partial<Assistant> = {}): Assistant =>
@@ -311,6 +327,98 @@ test("the prompt counts characters as the satellite does", () => {
   assert.equal(promptCount(""), "0 of 4,000");
   assert.equal(promptCount("a".repeat(1234)), "1,234 of 4,000");
   assert.equal(PROMPT_MAX, 4000);
+});
+
+test("the speed slider reads a two-decimal multiplier and stays in its range", () => {
+  assert.equal(TTS_SPEED_MIN, 50);
+  assert.equal(TTS_SPEED_MAX, 200);
+  assert.equal(TTS_SPEED_STEP, 5);
+  assert.equal(TTS_SPEED_NORMAL, 100);
+  assert.equal(ttsSpeedText(50), "0.50");
+  assert.equal(ttsSpeedText(100), "1.00");
+  assert.equal(ttsSpeedText(200), "2.00");
+  assert.equal(ttsSpeedText(150), "1.50");
+  assert.equal(ttsSpeed(0), 50);
+  assert.equal(ttsSpeed(250), 200);
+  // A dragged value snaps to the nearest step of five.
+  assert.equal(ttsSpeed(137), 135);
+  assert.equal(ttsSpeed(143), 145);
+  assert.equal(ttsSpeed(100), 100);
+});
+
+test("a stored off-step speed stays until the slider moves", () => {
+  const stored = { speedPercent: 137, format: TTS_FORMAT.mp3, instructions: "Speak warmly." };
+  const loaded = ttsOptionsOf(stored);
+  assert.equal(ttsLoadedSpeed(stored), 137);
+  assert.equal(loaded.speedPercent, 137);
+  assert.equal(ttsSpeedText(loaded.speedPercent), "1.37");
+  // Changing only the voice keeps the draft's speed, so the save sends 137.
+  const voiceOnly = { ...loaded };
+  assert.equal(voiceOnly.speedPercent, 137);
+  assert.equal(ttsOptionsEqual(stored, voiceOnly), true);
+  // Only the slider's input path steps it.
+  assert.equal(ttsSpeed(loaded.speedPercent), 135);
+  assert.equal(ttsSpeed(138), 140);
+  // The API accepts 25 to 400, and the form keeps those values.
+  assert.equal(ttsLoadedSpeed({ speedPercent: 25 }), 25);
+  assert.equal(ttsSpeedText(25), "0.25");
+  assert.equal(ttsLoadedSpeed({ speedPercent: 400 }), 400);
+  assert.equal(ttsSpeedText(400), "4.00");
+});
+
+test("only MP3 is offered while MP3 is all the satellite plays", () => {
+  assert.equal(TTS_FORMAT.mp3, 1);
+  assert.deepEqual(TTS_FORMAT_OPTIONS, [{ id: "1", label: "MP3" }]);
+});
+
+test("the delivery instructions count Unicode characters up to 500", () => {
+  assert.equal(TTS_INSTRUCTIONS_MAX, 500);
+  assert.equal(ttsInstructionsProblem("Grüß dich 👋"), null);
+  assert.equal(ttsInstructionsProblem("🙂".repeat(500)), null);
+  assert.equal(
+    ttsInstructionsProblem("🙂".repeat(501)),
+    "The delivery instructions are at most 500 characters.",
+  );
+  assert.equal(ttsInstructionsCanSave("a".repeat(500), ""), true);
+  assert.equal(ttsInstructionsCanSave("a".repeat(501), ""), false);
+  // A longer value from another client may stay while it isn't edited.
+  assert.equal(ttsInstructionsCanSave("a".repeat(501), "a".repeat(501)), true);
+  assert.equal(ttsInstructionsCanSave("a".repeat(501), "a".repeat(500)), false);
+});
+
+test("the form is unchanged only while its options match the stored ones", () => {
+  const stored = { speedPercent: 150, format: TTS_FORMAT.mp3, instructions: "Speak warmly." };
+  assert.deepEqual(ttsOptionsOf(undefined), {
+    speedPercent: 100,
+    format: TTS_FORMAT.mp3,
+    instructions: "",
+  });
+  assert.deepEqual(ttsOptionsOf(stored), stored);
+  assert.equal(ttsOptionsEqual(stored, { ...stored }), true);
+  assert.equal(ttsOptionsEqual(stored, { ...stored, speedPercent: 145 }), false);
+  assert.equal(ttsOptionsEqual(stored, { ...stored, instructions: "" }), false);
+  assert.equal(ttsOptionsEqual(undefined, ttsOptionsOf(undefined)), true);
+});
+
+test("a refused save leaves the old options for the form to follow", () => {
+  const stored = { speedPercent: 150, format: TTS_FORMAT.mp3, instructions: "Speak warmly." };
+  const dragged = { ...stored, speedPercent: 200 };
+  assert.equal(ttsOptionsEqual(stored, dragged), false);
+  // The reply keeps the stored slot; the form shows it again untouched.
+  assert.deepEqual(ttsOptionsOf(stored), stored);
+});
+
+test("Advanced settings show for a text-to-speech preset on OpenAI's protocol", () => {
+  const base = view({
+    connections: [connection("openai-1", "openai"), connection("eleven-1", "elevenlabs")],
+    presets: [
+      preset("openai", { tts: true, ttsAdvanced: true }),
+      preset("elevenlabs", { tts: true, ttsAdvanced: false }),
+    ],
+  });
+  assert.equal(ttsAdvanced({ ...base, tts: slot("openai-1", "nova") }), true);
+  assert.equal(ttsAdvanced({ ...base, tts: slot("eleven-1", "nova") }), false);
+  assert.equal(ttsAdvanced(base), false);
 });
 
 test("tools by name and reach", () => {
