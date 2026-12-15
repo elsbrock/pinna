@@ -1079,6 +1079,7 @@ Request:
 | `connection` | `string` | The id of a connection whose preset serves the slot. |
 | `model` | `string` | The model, or for text-to-speech the voice. Empty for a preset with a fixed brain model. |
 | `speech_model` | `string` | Text-to-speech only: the model that speaks the voice; empty is the preset's. Checked with the voice. |
+| `tts` | [`TtsOptions`](#ttsoptions) | Text-to-speech only: the Advanced settings. Absent is the defaults. |
 
 Returns one field, `assistant`: [`Assistant`](#assistant).
 
@@ -2842,6 +2843,7 @@ A provider preset: the address and defaults a connection starts from.
 | `thinking` | `bool` | Its brain takes `BrainOverride.reasoning` (the OpenAI-compatible protocol). |
 | `tts_model` | `string` | The text-to-speech model it uses while the slot names none; empty without text-to-speech. |
 | `web_search` | `bool` | Its brain can search the web when the owner turns on the web_search tool. Anthropic searches itself; OpenRouter searches with Exa. |
+| `tts_advanced` | `bool` | Its text-to-speech uses the OpenAI-compatible protocol, so it takes the Advanced settings. |
 
 ### ProviderConnection
 
@@ -3119,6 +3121,7 @@ A slot's connection and its model, or for text-to-speech its voice.
 | `model` | `string` | The model, or for text-to-speech the voice. |
 | `ready` | `bool` | It passed its check at the connection's current revision. |
 | `speech_model` | `string` | Text-to-speech only: the model that speaks the voice; empty is the preset's (`Preset.tts_model`). |
+| `tts` | [`TtsOptions`](#ttsoptions) | Text-to-speech only: the Advanced settings. Absent is the defaults. |
 
 ### Station
 
@@ -3295,6 +3298,17 @@ The switches of the tools.
 | Field | Type | Description |
 | --- | --- | --- |
 | `on` | map from `string` to `bool` | Tool name to on or off. |
+
+### TtsOptions
+
+Text-to-speech Advanced settings. Not available in the UI when the protocol
+is incompatible.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `speed_percent` | `uint32` | The speaking speed in percent, 25 to 400. 0 or absent is 100. The dashboard offers 50 to 200. |
+| `format` | [`TtsFormat`](#ttsformat) | The audio format. Unspecified is MP3. |
+| `instructions` | `string` | Additional instructions to control the voice of the generated audio, at most 4,096 characters. Unicode and line breaks are allowed. Some services ignore or refuse them. |
 
 ### UpdateCheck
 
@@ -4003,6 +4017,21 @@ What one of the satellite's own tools is about.
 | `TOOL_TOPIC_SYSTEM` | The assistant mode and updates. |
 | `TOOL_TOPIC_NOTES` | Saving and forgetting the notes kept for people and for everyone. |
 | `TOOL_TOPIC_CALENDAR` | Reading the owner's calendars, adding events and removing an event just added. |
+
+### TtsFormat
+
+The audio format of a text-to-speech service, per OpenAI API specifications.
+Only MP3 is supported for now.
+
+| Value | Description |
+| --- | --- |
+| `TTS_FORMAT_UNSPECIFIED` | No format. MP3. |
+| `TTS_FORMAT_MP3` | MP3. |
+| `TTS_FORMAT_WAV` | WAV. |
+| `TTS_FORMAT_PCM` | PCM. |
+| `TTS_FORMAT_OPUS` | Opus. |
+| `TTS_FORMAT_AAC` | AAC. |
+| `TTS_FORMAT_FLAC` | FLAC. |
 
 ### UpdateChannel
 
