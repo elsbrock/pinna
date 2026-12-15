@@ -191,6 +191,7 @@ mod tests {
             ),
             model: String::new(),
             speech_model: None,
+            tts: crate::config::TtsOptions::default(),
             hand_off: false,
         }
     }

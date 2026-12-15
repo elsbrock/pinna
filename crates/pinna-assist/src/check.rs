@@ -43,6 +43,8 @@ pub struct CheckSetup {
     /// Text-to-speech only: the model that speaks the voice; `None` is the
     /// preset's.
     pub speech_model: Option<String>,
+    /// Text-to-speech only: the Advanced settings. Not available in UI when protocol is incompatible.
+    pub tts: crate::config::TtsOptions,
     /// The brain hands requests off (the preset's delegation after the
     /// owner's Advanced override): its check never sends a prompt or names a
     /// model.
@@ -139,6 +141,7 @@ async fn tts_check(setup: &CheckSetup) -> Result<(), String> {
         setup.model.clone(),
         setup.speech_model.clone(),
         None,
+        setup.tts.clone(),
     )
     .speak("OK.")
     .await
@@ -363,6 +366,7 @@ mod tests {
             ),
             model: model.into(),
             speech_model: None,
+            tts: crate::config::TtsOptions::default(),
             hand_off: crate::presets::preset(preset).behaviour.delegation
                 == crate::presets::Delegation::HandOff,
         }
@@ -639,15 +643,22 @@ mod tests {
             "/audio/speech",
             FakeResponse::new(StatusCode::OK, "audio"),
         );
-        check(&setup(&server, Slot::Tts, PresetId::OpenAi, "nova"))
-            .await
-            .unwrap();
+        let mut setup = setup(&server, Slot::Tts, PresetId::OpenAi, "nova");
+        setup.tts = crate::config::TtsOptions {
+            speed_percent: 150,
+            format: crate::config::TtsFormat::Mp3,
+            instructions: "Speak warmly.".into(),
+        };
+        check(&setup).await.unwrap();
         let requests = server.requests();
         assert_eq!(requests[0].path, "/audio/speech");
         let sent: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
         assert_eq!(sent["model"], "tts-1");
         assert_eq!(sent["voice"], "nova");
         assert_eq!(sent["input"], "OK.");
+        assert_eq!(sent["speed"], 1.5);
+        assert_eq!(sent["response_format"], "mp3");
+        assert_eq!(sent["instructions"], "Speak warmly.");
     }
 
     #[tokio::test]

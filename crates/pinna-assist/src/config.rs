@@ -200,6 +200,66 @@ pub struct Connection {
     pub revision: u64,
 }
 
+/// The audio format of a text-to-speech service, per OpenAI API specifications.
+///
+/// Ref: https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create
+///
+/// Note: only MP3 supported for now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TtsFormat {
+    #[default]
+    Mp3,
+    Wav,
+    Pcm,
+    Opus,
+    Aac,
+    Flac,
+}
+
+impl TtsFormat {
+    /// The value OpenAI's `response_format` takes.
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::Mp3 => "mp3",
+            Self::Wav => "wav",
+            Self::Pcm => "pcm",
+            Self::Opus => "opus",
+            Self::Aac => "aac",
+            Self::Flac => "flac",
+        }
+    }
+}
+
+/// Text-to-speech only: the Advanced settings. Not available in UI when protocol is incompatible.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TtsOptions {
+    /// The speed in percent. The API accepts 25 to 400; 100 is normal. The
+    /// dashboard offers 50 to 200.
+    pub speed_percent: u16,
+    /// The audio format; unspecified is MP3.
+    pub format: TtsFormat,
+    /// Delivery instructions for the voice, at most 4,096 characters.
+    pub instructions: String,
+}
+
+impl Default for TtsOptions {
+    fn default() -> Self {
+        Self {
+            speed_percent: 100,
+            format: TtsFormat::Mp3,
+            instructions: String::new(),
+        }
+    }
+}
+
+impl TtsOptions {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// One slot: which connection, which model or voice, and the revision that
 /// last passed its save-time check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +272,9 @@ pub struct SlotConfig {
     /// preset's ([`crate::presets::SpeechProtocol::tts_model`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speech_model: Option<String>,
+    /// Text-to-speech only: the Advanced settings. Not available in UI when protocol is incompatible.
+    #[serde(default, skip_serializing_if = "TtsOptions::is_default")]
+    pub tts: TtsOptions,
 }
 
 /// A place for the weather tool and the prompt's context.
@@ -591,6 +654,63 @@ x = 1
         assert!(!text.contains("group"), "{text}");
         let from_bare: AssistConfig = toml::from_str("[group]\n").unwrap();
         assert_eq!(from_bare, c);
+    }
+
+    #[test]
+    fn tts_options_default_and_round_trip() {
+        let options = TtsOptions::default();
+        assert_eq!(options.speed_percent, 100);
+        assert_eq!(options.format, TtsFormat::Mp3);
+        assert!(options.instructions.is_empty());
+        assert!(options.is_default());
+
+        // A slot written before the options existed loads with the defaults.
+        let old: AssistConfig = toml::from_str(
+            r#"
+[tts]
+connection = "openai-1"
+model = "nova"
+checked = 3
+"#,
+        )
+        .unwrap();
+        assert!(old.tts.as_ref().unwrap().tts.is_default());
+        // And the defaults are not written back.
+        let text = toml::to_string(&old).unwrap();
+        assert!(!text.contains("speed_percent"), "{text}");
+
+        let c = AssistConfig {
+            tts: Some(SlotConfig {
+                connection: "openai-1".into(),
+                model: "nova".into(),
+                checked: 3,
+                speech_model: None,
+                tts: TtsOptions {
+                    speed_percent: 150,
+                    format: TtsFormat::Opus,
+                    instructions: "Sprich warm.\n🙂".into(),
+                },
+            }),
+            ..AssistConfig::default()
+        };
+        let text = toml::to_string(&c).unwrap();
+        assert!(text.contains("speed_percent = 150"), "{text}");
+        assert!(text.contains("format = \"opus\""), "{text}");
+        assert_eq!(toml::from_str::<AssistConfig>(&text).unwrap(), c);
+    }
+
+    #[test]
+    fn tts_formats_have_the_openai_names() {
+        for (format, name) in [
+            (TtsFormat::Mp3, "mp3"),
+            (TtsFormat::Wav, "wav"),
+            (TtsFormat::Pcm, "pcm"),
+            (TtsFormat::Opus, "opus"),
+            (TtsFormat::Aac, "aac"),
+            (TtsFormat::Flac, "flac"),
+        ] {
+            assert_eq!(format.wire_name(), name);
+        }
     }
 
     #[test]
