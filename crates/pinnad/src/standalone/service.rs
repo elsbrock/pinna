@@ -21,7 +21,7 @@ use pinna_assist::check::{self, CHECK_TIMEOUT, CheckSetup};
 use pinna_assist::choices::{self as assist_choices, Choice, Wanted};
 use pinna_assist::config::{
     self as assist, Ack, AssistConfig, Connection, MAX_MCP_SERVERS, McpServer, Place, SlotConfig,
-    Station,
+    Station, TtsFormat, TtsOptions,
 };
 use pinna_assist::error::Slot;
 use pinna_assist::http::Endpoint;
@@ -218,6 +218,20 @@ pub struct SlotEdit {
     pub model: String,
     /// Text-to-speech only; empty is the preset's model.
     pub speech_model: String,
+    /// Text-to-speech only: the Advanced settings. Not available in UI when protocol is incompatible.
+    pub tts: TtsOptions,
+}
+
+/// One slot as a check needs it: what to call, with what, and its Advanced
+/// text-to-speech settings.
+struct SlotCheck<'a> {
+    kind: SlotKind,
+    preset: PresetId,
+    base_url: &'a str,
+    model: &'a str,
+    speech_model: Option<&'a str>,
+    options: &'a TtsOptions,
+    key: Option<&'a Secret>,
 }
 
 /// Add (`id: None`) or change one of the owner's MCP servers. A server
@@ -319,6 +333,8 @@ pub struct SlotView {
     pub ready: bool,
     /// Text-to-speech only; empty is the preset's model.
     pub speech_model: String,
+    /// Text-to-speech only: the Advanced settings. Not available in UI when protocol is incompatible.
+    pub tts: TtsOptions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -419,6 +435,8 @@ struct BuildInputs {
     slots: Slots<Option<BuiltSlot>>,
     overrides: ChatOverride,
     language: Option<String>,
+    /// The voice's Advanced settings: a live sound change rebuilds it.
+    tts: Option<TtsOptions>,
 }
 
 impl BuildInputs {
@@ -439,6 +457,7 @@ impl BuildInputs {
             },
             overrides: c.chat_override,
             language: c.language.clone(),
+            tts: c.tts.as_ref().map(|slot| slot.tts.clone()),
         }
     }
 }
@@ -579,15 +598,16 @@ impl Service {
             return Ok(self.view());
         }
 
-        let checks = join_all(used_by.iter().map(|(kind, model, speech_model)| {
-            self.check(
-                *kind,
-                e.preset,
-                &url,
+        let checks = join_all(used_by.iter().map(|(kind, model, speech_model, options)| {
+            self.check(SlotCheck {
+                kind: *kind,
+                preset: e.preset,
+                base_url: &url,
                 model,
-                speech_model.as_deref(),
-                new_key.as_ref(),
-            )
+                speech_model: speech_model.as_deref(),
+                options,
+                key: new_key.as_ref(),
+            })
         }))
         .await;
         if self.standalone() {
@@ -714,6 +734,7 @@ impl Service {
             SlotKind::Tts => Some(model_value(kind, &e.speech_model)?).filter(|m| !m.is_empty()),
             _ => None,
         };
+        let options = tts_value(kind, e.tts)?;
         let (connection, key) = {
             let state = self.committed.state.lock().unwrap();
             let connection = find(&state.config, &e.connection)
@@ -733,14 +754,15 @@ impl Service {
                 kind.holds()
             )));
         }
-        self.check(
+        self.check(SlotCheck {
             kind,
-            connection.preset,
-            &connection.base_url,
-            &model,
-            speech_model.as_deref(),
-            key.as_ref(),
-        )
+            preset: connection.preset,
+            base_url: &connection.base_url,
+            model: &model,
+            speech_model: speech_model.as_deref(),
+            options: &options,
+            key: key.as_ref(),
+        })
         .await
         .map_err(Refusal::Precondition)?;
 
@@ -756,6 +778,7 @@ impl Service {
                 model,
                 checked: connection.revision,
                 speech_model,
+                tts: options.clone(),
             });
             Ok(())
         })
@@ -782,14 +805,15 @@ impl Service {
             (connection, key)
         };
         let setup = self
-            .check_setup(
+            .check_setup(SlotCheck {
                 kind,
-                connection.preset,
-                &connection.base_url,
-                "",
-                None,
-                key.as_ref(),
-            )
+                preset: connection.preset,
+                base_url: &connection.base_url,
+                model: "",
+                speech_model: None,
+                options: &TtsOptions::default(),
+                key: key.as_ref(),
+            })
             .map_err(Refusal::Invalid)?;
         assist_choices::choices(&setup, wanted)
             .await
@@ -1112,28 +1136,21 @@ impl Service {
     }
 
     /// The save-time check for one slot, or the sentence why it failed.
-    async fn check(
-        &self,
-        kind: SlotKind,
-        preset: PresetId,
-        base_url: &str,
-        model: &str,
-        speech_model: Option<&str>,
-        key: Option<&Secret>,
-    ) -> Result<(), String> {
-        let setup = self.check_setup(kind, preset, base_url, model, speech_model, key)?;
+    async fn check(&self, slot: SlotCheck<'_>) -> Result<(), String> {
+        let setup = self.check_setup(slot)?;
         check::check(&setup).await
     }
 
-    fn check_setup(
-        &self,
-        kind: SlotKind,
-        preset: PresetId,
-        base_url: &str,
-        model: &str,
-        speech_model: Option<&str>,
-        key: Option<&Secret>,
-    ) -> Result<CheckSetup, String> {
+    fn check_setup(&self, slot: SlotCheck<'_>) -> Result<CheckSetup, String> {
+        let SlotCheck {
+            kind,
+            preset,
+            base_url,
+            model,
+            speech_model,
+            options,
+            key,
+        } = slot;
         if !kind.served_by(preset) {
             return Err(format!(
                 "The {} preset cannot provide {}.",
@@ -1168,6 +1185,7 @@ impl Service {
             ),
             model: model.to_owned(),
             speech_model: speech_model.map(str::to_owned),
+            tts: options.clone(),
             hand_off,
         })
     }
@@ -1407,6 +1425,7 @@ fn view(c: &AssistConfig, secrets: &Secrets, ready: bool, agents: Vec<AgentSeen>
             model: slot.model.clone(),
             speech_model: slot.speech_model.clone().unwrap_or_default(),
             ready: slot_ready(c, kind),
+            tts: slot.tts.clone(),
         })
     };
     AssistantView {
@@ -1466,13 +1485,20 @@ fn view(c: &AssistConfig, secrets: &Secrets, ready: bool, agents: Vec<AgentSeen>
 
 /// The slots that use a connection, with their models.
 /// The slots on connection `id`: each with its model (or voice) and, for
-/// text-to-speech, its own speech model.
-fn slots_on(c: &AssistConfig, id: &str) -> Vec<(SlotKind, String, Option<String>)> {
+/// text-to-speech, its own speech model and Advanced settings.
+fn slots_on(c: &AssistConfig, id: &str) -> Vec<(SlotKind, String, Option<String>, TtsOptions)> {
     SlotKind::ALL
         .into_iter()
         .filter_map(|kind| {
             let slot = kind.get(c)?;
-            (slot.connection == id).then(|| (kind, slot.model.clone(), slot.speech_model.clone()))
+            (slot.connection == id).then(|| {
+                (
+                    kind,
+                    slot.model.clone(),
+                    slot.speech_model.clone(),
+                    slot.tts.clone(),
+                )
+            })
         })
         .collect()
 }
@@ -1658,6 +1684,42 @@ fn model_value(kind: SlotKind, model: &str) -> Result<String, Refusal> {
         )));
     }
     Ok(model.to_owned())
+}
+
+fn tts_value(kind: SlotKind, options: TtsOptions) -> Result<TtsOptions, Refusal> {
+    // The proto's absent speed is 0; the stored default is 100. Trim first,
+    // so whitespace-only instructions are no instructions.
+    let options = TtsOptions {
+        speed_percent: if options.speed_percent == 0 {
+            100
+        } else {
+            options.speed_percent
+        },
+        format: options.format,
+        instructions: options.instructions.trim().to_owned(),
+    };
+    if kind != SlotKind::Tts {
+        if options.is_default() {
+            return Ok(TtsOptions::default());
+        }
+        return Err(Refusal::Invalid(
+            "Advanced settings apply to text-to-speech only.".into(),
+        ));
+    }
+    if !(25..=400).contains(&options.speed_percent) {
+        return Err(Refusal::Invalid("The speed is 25 to 400 percent.".into()));
+    }
+    if options.format != TtsFormat::Mp3 {
+        return Err(Refusal::Invalid(
+            "Only MP3 is supported for text-to-speech.".into(),
+        ));
+    }
+    if options.instructions.chars().count() > 4096 {
+        return Err(Refusal::Invalid(
+            "The delivery instructions are at most 4,096 characters.".into(),
+        ));
+    }
+    Ok(options)
 }
 
 fn ack_value(ack: Ack) -> Result<Ack, Refusal> {
@@ -1900,6 +1962,7 @@ mod tests {
             connection: connection.into(),
             model: model.into(),
             speech_model: String::new(),
+            tts: TtsOptions::default(),
         }
     }
 
@@ -2009,6 +2072,7 @@ mod tests {
                 model: "gpt-test".into(),
                 ready: true,
                 speech_model: String::new(),
+                tts: TtsOptions::default(),
             })
         );
         assert!(!view.ready);
@@ -2384,6 +2448,151 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn changing_the_voice_options_rebuilds_the_adapters() {
+        let f = Fixture::new(Mode::HomeAssistant);
+        let server = FakeServer::start().await;
+        let connection = f.ready(&server).await;
+        let before = f.live().pipeline.clone().unwrap();
+        let options = TtsOptions {
+            speed_percent: 150,
+            format: TtsFormat::Mp3,
+            instructions: "Speak warmly.".into(),
+        };
+
+        passing(&server, SlotKind::Tts);
+        let view = f
+            .service
+            .set_slot(
+                SlotKind::Tts,
+                SlotEdit {
+                    tts: options.clone(),
+                    ..slot_edit(&connection.id, "nova")
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(view.tts.unwrap().tts, options);
+        assert_eq!(f.saved().tts.unwrap().tts, options);
+        assert!(!Arc::ptr_eq(&before, f.live().pipeline.as_ref().unwrap()));
+        let sent: serde_json::Value =
+            serde_json::from_slice(&server.requests().last().unwrap().body).unwrap();
+        assert_eq!(sent["speed"], 1.5);
+        assert_eq!(sent["instructions"], "Speak warmly.");
+
+        // The live voice uses the stored options too.
+        passing(&server, SlotKind::Tts);
+        speak_through_live_pipeline(&f.live()).await;
+        let sent: serde_json::Value =
+            serde_json::from_slice(&server.requests().last().unwrap().body).unwrap();
+        assert_eq!(sent["speed"], 1.5);
+        assert_eq!(sent["instructions"], "Speak warmly.");
+    }
+
+    #[tokio::test]
+    async fn elevenlabs_keeps_the_options_and_openai_reuses_them() {
+        let f = Fixture::new(Mode::HomeAssistant);
+        let server = FakeServer::start().await;
+        let openai = f.ready(&server).await;
+        let options = TtsOptions {
+            speed_percent: 150,
+            format: TtsFormat::Mp3,
+            instructions: "Speak warmly.".into(),
+        };
+        passing(&server, SlotKind::Tts);
+        f.service
+            .set_slot(
+                SlotKind::Tts,
+                SlotEdit {
+                    tts: options.clone(),
+                    ..slot_edit(&openai.id, "nova")
+                },
+            )
+            .await
+            .unwrap();
+
+        let elevenlabs = f
+            .service
+            .set_connection(ConnectionEdit {
+                preset: PresetId::ElevenLabs,
+                ..new_connection(&server, KeyEdit::Keep)
+            })
+            .await
+            .unwrap()
+            .connections
+            .pop()
+            .unwrap();
+        server.script(
+            Method::POST,
+            "/v1/text-to-speech/nova/stream?output_format=mp3_44100_64",
+            FakeResponse::new(StatusCode::OK, "audio"),
+        );
+        f.service
+            .set_slot(
+                SlotKind::Tts,
+                SlotEdit {
+                    tts: options.clone(),
+                    ..slot_edit(&elevenlabs.id, "nova")
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(f.saved().tts.unwrap().tts, options);
+
+        // Back on OpenAI, the same settings speak again.
+        passing(&server, SlotKind::Tts);
+        f.service
+            .set_slot(
+                SlotKind::Tts,
+                SlotEdit {
+                    tts: options.clone(),
+                    ..slot_edit(&openai.id, "nova")
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(f.saved().tts.unwrap().tts, options);
+    }
+
+    #[tokio::test]
+    async fn a_voice_option_changed_during_a_connection_check_refuses_the_edit() {
+        let f = Fixture::new(Mode::Standalone);
+        let server = FakeServer::start().await;
+        let connection = f.ready(&server).await;
+        let slow = Duration::from_millis(200);
+        passing_after(&server, SlotKind::Stt, slow);
+        passing_after(&server, SlotKind::Chat, slow);
+        passing_after(&server, SlotKind::Tts, slow);
+        passing(&server, SlotKind::Tts);
+        let options = TtsOptions {
+            speed_percent: 150,
+            ..TtsOptions::default()
+        };
+        let (key_edit, voice) = tokio::join!(
+            f.service.set_connection(edit(
+                &connection,
+                connection.base_url.clone(),
+                KeyEdit::Set(Secret::new("sk-new-9999")),
+            )),
+            async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                f.service
+                    .set_slot(
+                        SlotKind::Tts,
+                        SlotEdit {
+                            tts: options.clone(),
+                            ..slot_edit(&connection.id, "nova")
+                        },
+                    )
+                    .await
+            },
+        );
+        voice.unwrap();
+        assert_eq!(key_edit.unwrap_err(), Refusal::Conflict(CHANGED.into()));
+        assert_eq!(f.saved().tts.unwrap().tts, options);
+    }
+
+    #[tokio::test]
     async fn a_speech_model_is_checked_with_the_voice_and_kept() {
         let f = Fixture::new(Mode::HomeAssistant);
         let server = FakeServer::start().await;
@@ -2422,42 +2631,131 @@ mod tests {
         assert_eq!(f.saved().stt.unwrap().speech_model, None);
     }
 
+    #[test]
+    fn tts_options_are_checked_as_the_design_says() {
+        let defaults = TtsOptions::default();
+        assert_eq!(tts_value(SlotKind::Tts, defaults.clone()), Ok(defaults));
+        // 0 is the proto's absent, which means normal speed.
+        let zero = TtsOptions {
+            speed_percent: 0,
+            ..TtsOptions::default()
+        };
+        assert_eq!(tts_value(SlotKind::Tts, zero).unwrap().speed_percent, 100);
+        for speed in [25, 50, 100, 200, 400] {
+            let ok = TtsOptions {
+                speed_percent: speed,
+                ..TtsOptions::default()
+            };
+            assert_eq!(tts_value(SlotKind::Tts, ok).unwrap().speed_percent, speed);
+        }
+        for speed in [24, 401] {
+            let bad = TtsOptions {
+                speed_percent: speed,
+                ..TtsOptions::default()
+            };
+            assert_eq!(
+                tts_value(SlotKind::Tts, bad),
+                Err(Refusal::Invalid("The speed is 25 to 400 percent.".into()))
+            );
+        }
+        let wav = TtsOptions {
+            format: TtsFormat::Wav,
+            ..TtsOptions::default()
+        };
+        assert_eq!(
+            tts_value(SlotKind::Tts, wav),
+            Err(Refusal::Invalid(
+                "Only MP3 is supported for text-to-speech.".into()
+            ))
+        );
+
+        let empty = TtsOptions {
+            instructions: " \n ".into(),
+            ..TtsOptions::default()
+        };
+        assert_eq!(tts_value(SlotKind::Tts, empty).unwrap().instructions, "");
+        let unicode = TtsOptions {
+            instructions: format!(" Sprich warm.\n🙂{} ", "🙂".repeat(4082)),
+            ..TtsOptions::default()
+        };
+        assert_eq!(
+            tts_value(SlotKind::Tts, unicode.clone())
+                .unwrap()
+                .instructions
+                .chars()
+                .count(),
+            4096
+        );
+        let too_long = TtsOptions {
+            instructions: "🙂".repeat(4097),
+            ..TtsOptions::default()
+        };
+        assert_eq!(
+            tts_value(SlotKind::Tts, too_long),
+            Err(Refusal::Invalid(
+                "The delivery instructions are at most 4,096 characters.".into()
+            ))
+        );
+
+        // Another slot never carries Advanced text-to-speech settings.
+        assert_eq!(
+            tts_value(SlotKind::Stt, unicode),
+            Err(Refusal::Invalid(
+                "Advanced settings apply to text-to-speech only.".into()
+            ))
+        );
+        assert!(tts_value(SlotKind::Stt, TtsOptions::default()).is_ok());
+        let zero_and_space = TtsOptions {
+            speed_percent: 0,
+            instructions: " \n ".into(),
+            ..TtsOptions::default()
+        };
+        assert_eq!(
+            tts_value(SlotKind::Stt, zero_and_space),
+            Ok(TtsOptions::default())
+        );
+    }
+
     #[tokio::test]
     async fn a_hosted_service_without_a_key_says_so_instead_of_asking() {
         let f = Fixture::new(Mode::HomeAssistant);
-        let setup = f.service.check_setup(
-            SlotKind::Chat,
-            PresetId::OpenRouter,
-            presets::preset(PresetId::OpenRouter).base_url,
-            "deepseek/deepseek-v4.1-flash",
-            None,
-            None,
-        );
+        let defaults = TtsOptions::default();
+        let setup = f.service.check_setup(SlotCheck {
+            kind: SlotKind::Chat,
+            preset: PresetId::OpenRouter,
+            base_url: presets::preset(PresetId::OpenRouter).base_url,
+            model: "deepseek/deepseek-v4.1-flash",
+            speech_model: None,
+            options: &defaults,
+            key: None,
+        });
         assert_eq!(setup.err().as_deref(), Some(NO_KEY));
         // At another address, or with a key, it is asked.
         let key = Secret::new("sk-or-test");
         assert!(
             f.service
-                .check_setup(
-                    SlotKind::Chat,
-                    PresetId::OpenRouter,
-                    presets::preset(PresetId::OpenRouter).base_url,
-                    "m",
-                    None,
-                    Some(&key)
-                )
+                .check_setup(SlotCheck {
+                    kind: SlotKind::Chat,
+                    preset: PresetId::OpenRouter,
+                    base_url: presets::preset(PresetId::OpenRouter).base_url,
+                    model: "m",
+                    speech_model: None,
+                    options: &defaults,
+                    key: Some(&key),
+                })
                 .is_ok()
         );
         assert!(
             f.service
-                .check_setup(
-                    SlotKind::Chat,
-                    PresetId::OpenRouter,
-                    "http://proxy.lan/v1",
-                    "m",
-                    None,
-                    None
-                )
+                .check_setup(SlotCheck {
+                    kind: SlotKind::Chat,
+                    preset: PresetId::OpenRouter,
+                    base_url: "http://proxy.lan/v1",
+                    model: "m",
+                    speech_model: None,
+                    options: &defaults,
+                    key: None,
+                })
                 .is_ok()
         );
     }
