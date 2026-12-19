@@ -390,6 +390,13 @@ impl Updater {
     /// The slots, the running version, the checks and the release they
     /// found; `suggested_manifest` is the caller's.
     pub async fn get_updates(&self) -> GetUpdatesResponse {
+        // Before the files: an install writes the restart mark and then says
+        // that it ended. Read the other way round, one that ends in between
+        // shows as installed with no restart pending.
+        let (installing, last_install) = {
+            let state = lock(&self.state);
+            (state.running, state.last.clone())
+        };
         let paths = self.paths.clone();
         let mut resp = tokio::task::spawn_blocking(move || {
             let mut resp = read_slots(&paths);
@@ -400,14 +407,8 @@ impl Updater {
         .await
         .unwrap_or_else(|e| unavailable(format!("reading the slots failed: {e}")));
         resp.development_build = self.paths.development_build;
-        {
-            let state = lock(&self.state);
-            resp.installing = state.running;
-            resp.last_install = state
-                .last
-                .clone()
-                .map_or_else(MessageField::none, MessageField::some);
-        }
+        resp.installing = installing;
+        resp.last_install = last_install.map_or_else(MessageField::none, MessageField::some);
         let checks = lock_checks(&self.checks);
         if let Source::Manifest(url) = &checks.source {
             resp.manifest_override.clone_from(url);

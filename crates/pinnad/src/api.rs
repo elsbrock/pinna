@@ -5080,6 +5080,37 @@ echo '{"ok":false,"kind":"no_answer","message":"m","status":null,"detail":""}'"#
     }
 
     #[tokio::test]
+    async fn an_install_that_ends_during_get_updates_never_shows_without_its_restart() {
+        let rig = release_rig_with("auto-torn", "2.0.0", "null", HELD_INSTALL);
+        let updater = rig.updater();
+        updater.init_source(Source::Channel(UpdateChannel::Stable));
+        updater.init_automatic(automatically(window_from(-60)));
+        updater.check().await.unwrap();
+        assert!(updater.plan(SystemTime::now()).await.is_some());
+        updater.fire_automatic(SystemTime::now()).await;
+
+        // One poll starts the read of the files, which ends while the
+        // install still runs.
+        let mut early = Box::pin(updater.get_updates());
+        tokio::select! {
+            biased;
+            _ = &mut early => panic!("the files can't be read yet"),
+            () = std::future::ready(()) => {}
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        finish_install(&rig);
+        while updater.get_updates().await.installing {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let u = early.await;
+        assert!(
+            u.installing || u.restart_pending,
+            "installed, with no restart pending"
+        );
+    }
+
+    #[tokio::test]
     async fn switching_to_manually_after_an_automatic_install_leaves_the_restart_to_the_owner() {
         let rig = release_rig_with("auto-after", "2.0.0", "null", HELD_INSTALL);
         let updater = Arc::new(rig.updater());
