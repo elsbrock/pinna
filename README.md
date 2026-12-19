@@ -37,7 +37,8 @@ The Echo Dot (5th gen) is different. Pinna installs on it from TWRP, with
 the browser installer at [getpinna.dev/install](https://getpinna.dev/install/)
 or with a script. Its USB is on test pads under its foot, and its unlock is
 firebreak, which needs wires soldered to those pads. Pinna doesn't ship
-firebreak.
+firebreak. Pinna also needs a patched U-Boot, which firebreak's current unlock
+doesn't install; `website/src/content/docs/flash.md` links the steps.
 `website/src/content/docs/devices.md` names the unlock tools for each device,
 and `website/src/content/docs/flash.md` holds the install
 steps. What works, and the known limits,

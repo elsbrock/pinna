@@ -91,7 +91,10 @@ const MODELS = [
             It runs Pinna, or other firmware with adb. A device that still runs
             Amazon's software needs the bootloader unlock first: this page can
             check it, but can't unlock it yet. An Echo Dot (5th gen) is
-            unlocked with firebreak, which leaves TWRP on it.
+            unlocked with firebreak, which leaves TWRP on it. It also needs a
+            patched U-Boot, which firebreak's current unlock doesn't install:
+            <a class="link" href="https://github.com/elsbrock/pinna/discussions/9#discussioncomment-20304216">these steps</a> do.
+            Without it, the device goes back to TWRP after the install.
             <a class="link" href={docHref("flash") + "#before-you-begin-on-the-echo-dot-5th-gen"}>Before you begin on the Echo Dot (5th gen)</a>
             says what that takes.
           </span>

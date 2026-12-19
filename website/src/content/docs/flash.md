@@ -220,6 +220,11 @@ before the first one.
   unlocks it and leaves a rooted Fire OS in slot A and TWRP in slot B. Run
   the unlock with its `--backup` option, and keep the folder it writes: it
   is the only way back to Fire OS. Pinna doesn't ship firebreak.
+- **The device has a patched U-Boot.** Pinna's boot image isn't signed by
+  Amazon. An unpatched U-Boot refuses it, and after a few starts the device
+  is back in TWRP. firebreak's current unlock doesn't install a patched one.
+  [These steps](https://github.com/elsbrock/pinna/discussions/9#discussioncomment-20304216)
+  do, with an older firebreak and a patched cannoli-os-builder.
 - **A USB connection to the device.** The Echo Dot (5th gen) has no USB
   connector. Its USB is the test pads under its foot: solder D+, D− and
   ground to a USB cable, as firebreak's guide describes.
@@ -356,7 +361,10 @@ ring shows the boot stages, as described in
 
 - **Pinna fails its health check, or doesn't start at all:** the bootloader
   counts the starts of the new slot, and after a few it starts the other
-  one: TWRP before the first update, the previous version after it.
+  one: TWRP before the first update, the previous version after it. If the
+  device is back in TWRP right after the first install, its U-Boot is
+  probably not patched: see
+  [Before you begin on the Echo Dot (5th gen)](#before-you-begin-on-the-echo-dot-5th-gen).
 - **Your computer sees a USB device named Pinna rescue:** Pinna couldn't
   start its system. Open `http://10.42.0.1/` to see why.
 - **The ring stays blue, and your computer sees a USB device named USB
