@@ -1241,7 +1241,7 @@ impl Brain {
                 // Turned on or off, a new clip, or clips that got too old.
                 Ok(()) = kept_wakes.changed() => {
                     let until = kept_wakes.borrow_and_update().switch.until_unix();
-                    self.kept_wakes_changed(until);
+                    self.kept_wakes_changed(until).await;
                 }
                 _ = tick.tick() => self.tick().await,
                 _ = async {
@@ -1318,11 +1318,23 @@ impl Brain {
         .await;
     }
 
-    /// Keep the end for after a restart.
-    fn kept_wakes_changed(&mut self, until: Option<u64>) {
+    /// Whether the audio of wakes is kept, for Home Assistant (ADR 0051).
+    async fn send_keeping_wake_audio(&self) {
+        self.send(DeviceEvent::BinarySensorState {
+            object_id: "keeping_wake_audio".into(),
+            state: self.shared.kept_wakes.view().on(),
+        })
+        .await;
+    }
+
+    /// Keep the end for after a restart, and tell Home Assistant.
+    async fn kept_wakes_changed(&mut self, until: Option<u64>) {
         let was = std::mem::replace(&mut self.settings.keep_wake_audio_until, until);
         if was != until {
             self.store.save(&self.settings);
+        }
+        if was.is_some() != until.is_some() {
+            self.send_keeping_wake_audio().await;
         }
     }
 
@@ -2417,6 +2429,7 @@ impl Brain {
                 self.send_calibration_switch(self.calibration.is_some())
                     .await;
                 self.send_debugging().await;
+                self.send_keeping_wake_audio().await;
                 self.send_media_state().await;
             }
             HaCommand::ClientDisconnected => {

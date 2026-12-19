@@ -66,7 +66,6 @@ pub struct View {
 }
 
 impl View {
-    #[cfg(test)]
     pub fn on(&self) -> bool {
         self.switch != Switch::Off
     }

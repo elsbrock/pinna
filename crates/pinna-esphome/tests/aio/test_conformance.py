@@ -178,8 +178,8 @@ async def test_entities(client):
     by_key = {e.key: e for e in entities}
     assert LIGHT_KEY in by_key and MUTE_KEY in by_key
     # 1 light, 13 switches, 4 numbers, 3 buttons, 8 events, 3 text sensors,
-    # 3 binary sensors, 1 media player, 10 selects, 2 times and 1 update.
-    assert len(by_key) == len(entities) == 1 + 13 + 4 + 3 + 8 + 3 + 3 + 1 + 10 + 2 + 1
+    # 4 binary sensors, 1 media player, 10 selects, 2 times and 1 update.
+    assert len(by_key) == len(entities) == 1 + 13 + 4 + 3 + 8 + 3 + 4 + 1 + 10 + 2 + 1
     light, sw = by_key[LIGHT_KEY], by_key[MUTE_KEY]
     assert isinstance(light, LightInfo) and light.name == "LED ring"
     assert light.object_id == "led_ring"
@@ -338,7 +338,7 @@ async def test_binary_sensor_debugging(client, demo):
     sensors = await infos(client, BinarySensorInfo)
     d = sensors["Debugging"]
     assert (set(sensors), d.object_id, d.icon, d.device_class) == (
-        {"Debugging", "Baby monitor", "Baby monitor link"},
+        {"Debugging", "Keeping wake audio", "Baby monitor", "Baby monitor link"},
         "debugging",
         "mdi:bug",
         "running",

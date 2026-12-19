@@ -289,6 +289,14 @@ pub fn echo_dot_entities(cfg: &mut DeviceConfig) {
             icon: "mdi:bug".into(),
             device_class: "running".into(),
         },
+        // On while the satellite keeps the audio of its last wakes (ADR 0051).
+        // There is no switch for this one either.
+        BinarySensorConfig {
+            object_id: "keeping_wake_audio".into(),
+            name: "Keeping wake audio".into(),
+            icon: "mdi:record-rec".into(),
+            device_class: "running".into(),
+        },
         // On while this satellite's baby monitor is on (ADR 0046).
         BinarySensorConfig {
             object_id: "baby_monitor".into(),

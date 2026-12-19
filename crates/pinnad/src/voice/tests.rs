@@ -3127,25 +3127,48 @@ async fn in_a_group_only_the_member_that_answers_keeps_the_audio() {
     assert_eq!(kept(&d), 1);
 }
 
-/// The end is in the settings for a restart; the audio is in no file.
+/// The end is in the settings for a restart; the audio is in no file. Home
+/// Assistant sees only whether it is on, also when it connects again.
 #[tokio::test]
-async fn the_end_of_keeping_wake_audio_is_saved_and_cleared() {
+async fn keeping_wake_audio_is_saved_and_a_binary_sensor() {
+    async fn follow(d: &mut Device) -> String {
+        let until = d.brain.shared.kept_wakes.view().switch.until_unix();
+        d.brain.kept_wakes_changed(until).await;
+        std::fs::read_to_string(d._dir.path().join("settings.toml")).unwrap()
+    }
+    let state = |state| DeviceEvent::BinarySensorState {
+        object_id: "keeping_wake_audio".into(),
+        state,
+    };
     let mut d = Device::new();
     let wakes = d.brain.shared.kept_wakes.clone();
-    let file = d._dir.path().join("settings.toml");
-    let follow = |d: &mut Device| {
-        let until = d.brain.shared.kept_wakes.view().switch.until_unix();
-        d.brain.kept_wakes_changed(until);
-        std::fs::read_to_string(&file).unwrap()
-    };
     let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     wakes.start(Instant::now(), wall);
-    let saved = follow(&mut d);
+    let saved = follow(&mut d).await;
     assert!(
         saved.contains("keep_wake_audio_until = 1800604800"),
         "{saved}"
     );
+    d.expect(&[state(true)]);
+
+    // Seven more days change the end, not the sensor.
+    wakes.start(Instant::now(), wall + Duration::from_secs(100));
+    let saved = follow(&mut d).await;
+    assert!(saved.contains("= 1800604900"), "{saved}");
+    d.expect(&[]);
+
+    d.ha(HaCommand::ClientConnected {
+        peer: "192.0.2.1:6053".into(),
+    })
+    .await;
+    let mut events = Vec::new();
+    while let Ok(event) = d.events.try_recv() {
+        events.push(event);
+    }
+    assert!(events.contains(&state(true)), "{events:?}");
+
     wakes.stop();
-    let saved = follow(&mut d);
+    let saved = follow(&mut d).await;
     assert!(!saved.contains("keep_wake_audio"), "{saved}");
+    d.expect(&[state(false)]);
 }
