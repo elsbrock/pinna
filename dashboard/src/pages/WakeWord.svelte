@@ -1,5 +1,6 @@
 <!-- Voice & sound › Wake word: the sensitivity, and the recent wakes and near
-     misses with the setting that would have ignored or caught each one. -->
+     misses with the setting that would have ignored or caught each one. Below
+     them, the audio of the wakes while the owner keeps it (ADR 0051). -->
 <script lang="ts">
   import Device from "../lib/Device.svelte";
   import { device } from "../lib/device.svelte.ts";
@@ -14,6 +15,7 @@
     wakeHint,
     when,
   } from "../lib/view.ts";
+  import WakeAudio from "../lib/WakeAudio.svelte";
 
   const s = $derived(device.status);
   const set = $derived(s?.settings);
@@ -180,10 +182,12 @@
       </div>
     {/if}
     {#snippet foot()}
-      The score is how sure the satellite was that it heard "{phrase}", from 0 to 1. Only scores and the wake word's name
-      are kept, not what was said, and the list starts again when the satellite restarts.
+      The score is how sure the satellite was that it heard "{phrase}", from 0 to 1. {#if !s.wakeAudio}Only scores and
+        the wake word's name are kept, not what was said.{/if} The list starts again when the satellite restarts.
     {/snippet}
   </Group>
+
+  <WakeAudio />
 {/if}
 
 <style>

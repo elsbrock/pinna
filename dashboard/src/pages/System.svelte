@@ -11,6 +11,7 @@
   import Select from "../lib/Select.svelte";
   import { debuggingHint } from "../lib/timeline.ts";
   import { toasts } from "../lib/toast.svelte.ts";
+  import WakeAudioLost from "../lib/WakeAudioLost.svelte";
   import { displayName, DOCS, hasUsb, lastStart, recordHint, recordingKind, updateSummary, uptime } from "../lib/view.ts";
 
   const s = $derived(device.status);
@@ -349,6 +350,7 @@
       {/if}
       {#if !s.apiKeyFromImage}Home Assistant shows it as unavailable until you add it again.{/if}
     </p>
+    <WakeAudioLost by="restart" />
     <div class="pn-field">
       <label class="pn-field-label" for="reset-name">Type <strong>{resetName}</strong> to confirm</label>
       <input id="reset-name" class="pn-input" autocomplete="off" spellcheck="false" bind:value={typed} />
@@ -357,6 +359,7 @@
 
   <Confirm bind:open={confirming} title="Restart {displayName(s)}?" action="Restart" confirm={restart}>
     <p>It stops listening and goes dark for a minute or two. This page reconnects on its own.</p>
+    <WakeAudioLost by="restart" />
   </Confirm>
 {/if}
 

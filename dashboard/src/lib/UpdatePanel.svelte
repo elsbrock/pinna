@@ -36,6 +36,7 @@
     updatePhase,
     windowLength,
   } from "./view.ts";
+  import WakeAudioLost from "./WakeAudioLost.svelte";
 
   const STORE = "pinna.manifest";
   const REFRESH_MS = 10_000;
@@ -540,6 +541,7 @@
             Installs into slot {target?.name.toUpperCase() ?? "?"} and starts after a restart. {u.bootedVersion} stays in
             slot {booted?.name.toUpperCase()}, and the satellite goes back to it if the new version doesn't come up.
           </p>
+          <WakeAudioLost by="restart" />
         {:else if release.action === ACTION.start}
           <p class="pn-field-hint">
             It is in slot {target?.name.toUpperCase() ?? "?"} already, from an update you held back. It starts on the next
@@ -589,6 +591,7 @@
       </p>
       <p>Your settings stay. Settings that only {u.bootedVersion} knows come back when you update again.</p>
       {#if olderRelease}<p class="is-caution">{olderRelease}</p>{/if}
+      <WakeAudioLost by="restart" />
     </Confirm>
   {/if}
 
@@ -642,6 +645,7 @@
       </p>
       <p>If {other.version} doesn't come up, the satellite goes back to {u.bootedVersion} on its own.</p>
       {#if switchWarning}<p class="is-caution">{switchWarning}</p>{/if}
+      <WakeAudioLost by="restart" />
     </Confirm>
   {/if}
 
@@ -664,6 +668,7 @@
         <p class="pn-notice-title">Version {next?.version || "?"} is ready in slot {next?.name.toUpperCase()}</p>
         <p>It starts on the next restart, as a trial. If it doesn't come up, the satellite returns to this version.</p>
         {#if pendingWarning}<p>{pendingWarning}</p>{/if}
+        <WakeAudioLost by="restart" />
         <p class="actions">{@render pendingActions()}</p>
         {#if restartError}<p class="pn-field-error" role="alert"><Icon name="alert" />{restartError}</p>{/if}
       </div>
@@ -690,6 +695,7 @@
                   {u.bootedVersion} if it doesn't come up.
                 </span>
                 {#if result?.ok && phase === "pending"}
+                  <WakeAudioLost by="restart" />
                   <span class="actions restart">{@render pendingActions()}</span>
                 {/if}
               {/if}

@@ -208,6 +208,26 @@ const state = {
   enrolling: false,
 };
 
+// The audio of wakes (ADR 0051). It needs a password, which the mock has when
+// `PINNA_MOCK_PASSWORD=1` is set. While it is on, a wake is kept every 20 seconds.
+const passwordSet = process.env.PINNA_MOCK_PASSWORD === "1";
+const WEEK = 7 * 24 * HOUR;
+type MockWake = { unixMs: bigint; id: string; phrase: string; score: number };
+let wakeAudio: { until: number; wakes: MockWake[] } | undefined;
+setInterval(() => {
+  if (!wakeAudio || state.softwareMuted) return;
+  const score = 0.6 + Math.random() * 0.39;
+  const wake = { unixMs: BigInt(Date.now()), id: "okay_nabu_v0.1", phrase: "Okay Nabu", score };
+  wakeAudio.wakes = [...wakeAudio.wakes, wake].slice(-20);
+  changed();
+}, 20_000);
+/** 4.04 s of a quiet tone, as signed 16-bit samples. */
+function mockClip(): Uint8Array {
+  const out = new DataView(new ArrayBuffer(64_640 * 2));
+  for (let i = 0; i < 64_640; i++) out.setInt16(2 * i, 2_000 * Math.sin((2 * Math.PI * 440 * i) / 16_000), true);
+  return new Uint8Array(out.buffer);
+}
+
 const listeners = new Set<() => void>();
 /** Tell every WatchStatus stream that the state changed. */
 const changed = () => listeners.forEach((wake) => wake());
@@ -265,6 +285,10 @@ function status(): Status {
       label: "openai: gpt-4o-mini",
     },
     recording: state.enrolling ? { secondsLeft: 10, from: "192.168.1.30", kind: RecordingKind.ENROLLMENT } : undefined,
+    wakeAudio: wakeAudio && {
+      secondsLeft: Math.max(0, Math.round((wakeAudio.until - Date.now()) / 1000)),
+      wakes: wakeAudio.wakes,
+    },
     babyMonitor: {
       on: baby.on,
       onSinceUnixMs: BigInt(baby.onSince),
@@ -596,7 +620,23 @@ const device: Partial<ServiceImpl<typeof DeviceService>> = {
     }
     yield { state: ConfirmationState.CONFIRMED, grant: "mock-grant" };
   },
-  getSecurity: () => ({ security: { passwordSet: false, leftOpen: true, offerPending: false, signedIn: false } }),
+  getSecurity: () => ({
+    security: { passwordSet, leftOpen: !passwordSet, offerPending: false, signedIn: passwordSet },
+  }),
+  startKeepingWakeAudio: () => {
+    wakeAudio = { until: Date.now() + WEEK, wakes: wakeAudio?.wakes ?? [] };
+    changed();
+    return {};
+  },
+  stopKeepingWakeAudio: () => {
+    wakeAudio = undefined;
+    changed();
+    return {};
+  },
+  downloadWakeAudio: () => {
+    if (!wakeAudio?.wakes.length) throw new ConnectError("No audio is kept any more.", Code.FailedPrecondition);
+    return { clips: wakeAudio.wakes.map((wake) => ({ wake, pcm: mockClip(), decisionSample: 48_640 })) };
+  },
   leaveDashboardOpen: () => ({ security: { passwordSet: false, leftOpen: true } }),
 };
 

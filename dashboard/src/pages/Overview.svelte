@@ -42,6 +42,8 @@
     windowLeft,
     wifiConnected,
   } from "../lib/view.ts";
+  import { keptLine, wakes } from "../lib/wakeaudio.ts";
+  import WakeAudioLink from "../lib/WakeAudioLink.svelte";
   import { windows } from "../lib/windows.svelte.ts";
 
   const s = $derived(device.status);
@@ -108,6 +110,15 @@
   const debugging = $derived(s?.debugging);
   const debuggingLeft = $derived(
     debugging ? secondsUntil(device.receivedAt + debugging.secondsLeft * 1000, device.now) : 0,
+  );
+  // The audio of wakes is kept (ADR 0051): everyone who opens the dashboard sees it.
+  const keeping = $derived(
+    keptLine(
+      s?.wakeAudio,
+      { muted: !!s?.muted, ringBrightness: s?.settings?.ledBrightness ?? 100 },
+      device.receivedAt,
+      new Date(device.now),
+    ),
   );
   let stoppingDebugging = $state(false);
   let confirmingStopDebugging = $state(false);
@@ -291,6 +302,13 @@
           {:else if waiting.debugging}
             A browser at {waiting.from} is waiting for a press of Action to record what was said, {waitingLeft} s
             left. Don't press it unless that was you.
+          {:else if waiting.keepingWakes}
+            A browser at {waiting.from} is waiting for a press of Action to keep the audio of wakes for 7 days, {waitingLeft}
+            s left. Don't press it unless that was you.
+          {:else if waiting.downloadingWakes}
+            A browser at {waiting.from} is waiting for a press of Action to download the audio of {wakes(
+              s?.wakeAudio?.wakes.length ?? 0,
+            )}, {waitingLeft} s left. Don't press it unless that was you.
           {:else}
             A browser at {waiting.from} is waiting for a press of Action, {waitingLeft} s left. Don't press it unless
             that was you.
@@ -321,6 +339,19 @@
             <button class="pn-btn" disabled={stoppingRecording || !live} onclick={stopRecording}>Stop it</button>
           </div>
         {/if}
+      </div>
+    </div>
+  {/if}
+
+  {#if keeping}
+    <div class="pn-notice" data-tone="caution" role="status">
+      <Icon name="mic" class="pn-icon pn-notice-icon" />
+      <div class="pn-notice-body">
+        <p class="pn-notice-title">{keeping.title}</p>
+        <p>
+          {keeping.text}
+          <WakeAudioLink>{s?.wakeAudio?.wakes.length ? "Download it or turn it off" : "Turn it off"}</WakeAudioLink>
+        </p>
       </div>
     </div>
   {/if}

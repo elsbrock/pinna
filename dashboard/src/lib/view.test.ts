@@ -1227,34 +1227,23 @@ test("a grant lasts five minutes from when the page got it", () => {
 
 test("the Overview warns of a confirmation another browser started, for a signed-in session", () => {
   const waiting = { signedIn: true, confirmationWaitingFrom: "192.168.1.23", confirmationLeftS: 41 };
-  assert.deepEqual(confirmationWarning(security(waiting), false), {
+  const none = {
     from: "192.168.1.23",
     left: 41,
     recording: false,
     debugging: false,
     enrolling: false,
-  });
-  assert.deepEqual(confirmationWarning(security({ ...waiting, confirmationPurpose: PURPOSE.recording }), false), {
-    from: "192.168.1.23",
-    left: 41,
-    recording: true,
-    debugging: false,
-    enrolling: false,
-  });
-  assert.deepEqual(confirmationWarning(security({ ...waiting, confirmationPurpose: PURPOSE.debuggingText }), false), {
-    from: "192.168.1.23",
-    left: 41,
-    recording: false,
-    debugging: true,
-    enrolling: false,
-  });
-  assert.deepEqual(confirmationWarning(security({ ...waiting, confirmationPurpose: PURPOSE.enroll }), false), {
-    from: "192.168.1.23",
-    left: 41,
-    recording: false,
-    debugging: false,
-    enrolling: true,
-  });
+    keepingWakes: false,
+    downloadingWakes: false,
+  };
+  const warning = (confirmationPurpose: number) =>
+    confirmationWarning(security({ ...waiting, confirmationPurpose }), false);
+  assert.deepEqual(warning(PURPOSE.password), none);
+  assert.deepEqual(warning(PURPOSE.recording), { ...none, recording: true });
+  assert.deepEqual(warning(PURPOSE.debuggingText), { ...none, debugging: true });
+  assert.deepEqual(warning(PURPOSE.enroll), { ...none, enrolling: true });
+  assert.deepEqual(warning(PURPOSE.keepWakeAudio), { ...none, keepingWakes: true });
+  assert.deepEqual(warning(PURPOSE.downloadWakeAudio), { ...none, downloadingWakes: true });
   assert.equal(confirmationWarning(security(waiting), true), null, "this browser started it");
   assert.equal(confirmationWarning(security({ ...waiting, confirmationLeftS: 0 }), false), null);
   assert.equal(confirmationWarning(security({ ...waiting, signedIn: false }), false), null);

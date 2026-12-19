@@ -16,6 +16,7 @@
   import { security } from "./security.svelte.ts";
   import SetPassword from "./SetPassword.svelte";
   import { toasts } from "./toast.svelte.ts";
+  import WakeAudioLost from "./WakeAudioLost.svelte";
   import { failuresText, passwordNote, passwordProblem, secondsUntil, splitRetry, tokenShown } from "./view.ts";
 
   const REFRESH_MS = 10_000;
@@ -176,6 +177,7 @@
 
     {#if panel === "set" || panel === "change-grant"}
       <div class="pn-row is-stack">
+        <WakeAudioLost by="sessions" />
         <SetPassword id="system" oncancel={() => open(null)} />
       </div>
     {:else if panel === "change"}
@@ -205,6 +207,7 @@
           error={nextError}
           disabled={busy}
         />
+        <WakeAudioLost by="sessions" />
         {#if retryIn > 0}<p class="muted" role="status">Try again in {retryIn} s.</p>{/if}
         <div class="actions">
           <button class="pn-btn pn-btn-primary" type="submit" disabled={busy || !current || !next || retryIn > 0}>
@@ -228,6 +231,7 @@
           Without a password, anyone on your network can control this satellite, and <code class="pn-code">/mcp</code>
           and <code class="pn-code">/metrics</code> need no token. Sign-ins stop, and every browser signs out.
         </p>
+        <WakeAudioLost by="sessions" />
         <PasswordField
           id="remove-password"
           label="Current password"
@@ -251,6 +255,7 @@
     {:else if panel === "remove-grant"}
       <div class="pn-row is-stack">
         <p>Removing the password opens this dashboard to anyone on your network.</p>
+        <WakeAudioLost by="sessions" />
         <ConfirmAtSatellite ongrant={(grant) => remove({ grant })} oncancel={() => open(null)} />
       </div>
     {/if}
@@ -349,6 +354,7 @@
       Every browser signs out, this one too, and has to sign in again with the password. Tokens for agents and
       Prometheus keep working.
     </p>
+    <WakeAudioLost by="sessions" />
   </Confirm>
 {:else if security.error}
   <div class="pn-notice" data-tone="danger" role="alert">

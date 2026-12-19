@@ -1195,7 +1195,14 @@ export const PASSWORD_NOTICES: Record<PasswordNotice, string> = {
 };
 
 /** pinna.v1.ConfirmationPurpose values (generated as a TS enum, which `node --test` cannot load). */
-export const PURPOSE = { password: 0, recording: 1, debuggingText: 2, enroll: 3 } as const;
+export const PURPOSE = {
+  password: 0,
+  recording: 1,
+  debuggingText: 2,
+  enroll: 3,
+  keepWakeAudio: 4,
+  downloadWakeAudio: 5,
+} as const;
 
 /** pinna.v1.RecordingKind values: `Status.recording` is set for an enrollment too (ADR 0038). */
 export const RECORDING_KIND = { audio: 0, enrollment: 1 } as const;
@@ -1208,11 +1215,20 @@ export function recordingKind(s: Pick<Status, "recording"> | null | undefined): 
 
 /** The Overview's warning about a confirmation someone else started; null when none waits
  *  or this browser started it. `recording`: it is for a recording, not a password.
- *  `debugging`: it is for the debugging timeline's text. `enrolling`: it is for enrolling a voice. */
+ *  `debugging`: it is for the debugging timeline's text. `enrolling`: it is for enrolling a voice.
+ *  `keepingWakes` and `downloadingWakes`: it is for the audio of wakes (ADR 0051). */
 export function confirmationWarning(
   sec: Security | null,
   startedHere: boolean,
-): { from: string; left: number; recording: boolean; debugging: boolean; enrolling: boolean } | null {
+): {
+  from: string;
+  left: number;
+  recording: boolean;
+  debugging: boolean;
+  enrolling: boolean;
+  keepingWakes: boolean;
+  downloadingWakes: boolean;
+} | null {
   if (!sec || startedHere || sec.confirmationLeftS <= 0) return null;
   // Enrolling a voice needs no session: whoever may read the state may see that it waits.
   if (!sec.signedIn && sec.confirmationPurpose !== PURPOSE.enroll) return null;
@@ -1222,6 +1238,8 @@ export function confirmationWarning(
     recording: sec.confirmationPurpose === PURPOSE.recording,
     debugging: sec.confirmationPurpose === PURPOSE.debuggingText,
     enrolling: sec.confirmationPurpose === PURPOSE.enroll,
+    keepingWakes: sec.confirmationPurpose === PURPOSE.keepWakeAudio,
+    downloadingWakes: sec.confirmationPurpose === PURPOSE.downloadWakeAudio,
   };
 }
 

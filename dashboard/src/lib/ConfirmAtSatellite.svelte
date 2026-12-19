@@ -1,6 +1,6 @@
 <!-- Asks for someone at the satellite (ADR 0029): the ring circles for 60
      seconds, white for a password and in the Listening color for a recording
-     (ADR 0030, ADR 0036, ADR 0038), and a press of Action hands the caller a one-time grant. Starts
+     (ADR 0030, ADR 0036, ADR 0038, ADR 0051), and a press of Action hands the caller a one-time grant. Starts
      when it appears. Cancel, and leaving while it waits, stop the ring at once. -->
 <script lang="ts">
   import { onMount } from "svelte";
@@ -27,10 +27,15 @@
     /** Whose voice is enrolled, for ENROLL: the one who presses Action. */
     who?: string;
   } = $props();
-  const debugging = $derived(purpose === ConfirmationPurpose.DEBUGGING_TEXT);
   const enrolling = $derived(purpose === ConfirmationPurpose.ENROLL);
-  // The ring shows the recording pattern for all three: the microphones record.
-  const recording = $derived(purpose === ConfirmationPurpose.RECORDING || debugging || enrolling);
+  // The ring shows the recording pattern for everything about the microphones.
+  const recording = $derived(purpose !== ConfirmationPurpose.PASSWORD);
+  const ACTIONS: Partial<Record<ConfirmationPurpose, string>> = {
+    [ConfirmationPurpose.DEBUGGING_TEXT]: "record what was said",
+    [ConfirmationPurpose.ENROLL]: "start enrolling a voice",
+    [ConfirmationPurpose.KEEP_WAKE_AUDIO]: "keep the audio of wakes for 7 days",
+    [ConfirmationPurpose.DOWNLOAD_WAKE_AUDIO]: "download the kept audio",
+  };
 
   let stage = $state<"starting" | "waiting" | "expired" | "stopped" | "refused" | "done">("starting");
   // The satellite sends the seconds left once, when the wait starts: count down here.
@@ -116,11 +121,7 @@
       <p>The ring circles in the Listening color. {secondsWord(left)} left. The audio stays on the satellite.</p>
     {:else if recording}
       <p class="pn-notice-title">
-        Press Action on the satellite to {debugging
-          ? "record what was said"
-          : enrolling
-            ? "start enrolling a voice"
-            : "start recording"}.
+        Press Action on the satellite to {ACTIONS[purpose] ?? "start recording"}.
       </p>
       <p>
         The ring circles in the Listening color. {secondsWord(left)} left.{enrolling
