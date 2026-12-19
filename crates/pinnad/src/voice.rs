@@ -87,6 +87,8 @@ pub struct Shared {
     pub counters: crate::metrics::Counters,
     /// Copies of the frames for a recording, while one runs (ADR 0030).
     pub recording: crate::recording::Tap,
+    /// The audio of the last wakes, while the owner keeps it (ADR 0051).
+    pub kept_wakes: Arc<crate::kept_wakes::KeptWakes>,
     /// Who speaks in the current request, as recognition found out (ADR 0038).
     pub speaker: Arc<crate::people::Speaker>,
     /// The baby monitor's frames, while it is armed (ADR 0046).
@@ -569,6 +571,8 @@ pub struct Snapshot {
     pub in_group: bool,
     /// Debugging (ADR 0036).
     pub debugging: Option<DebuggingSnapshot>,
+    /// The audio of the last wakes (ADR 0051), without the audio.
+    pub kept_wakes: crate::kept_wakes::View,
     /// The call with another member, as its machine has it (ADR 0037).
     pub call: Option<crate::call::machine::View>,
     /// The call that ended within the last 10 seconds, while no other runs.
@@ -627,6 +631,7 @@ impl Default for Snapshot {
             baby_monitor: Default::default(),
             in_group: false,
             debugging: None,
+            kept_wakes: Default::default(),
             call: None,
             call_end: None,
             audio_output: None,
@@ -1183,6 +1188,11 @@ impl Brain {
             .baby_monitor
             .tap
             .set_sensitivity(self.settings.baby_monitor_sensitivity());
+        // It was on before the restart: it goes on once the clock is right.
+        if let Some(until) = self.settings.keep_wake_audio_until {
+            self.shared.kept_wakes.restore(until);
+        }
+        let mut kept_wakes = self.shared.kept_wakes.watch();
         self.refresh();
         let mut sent_media = (self.media_state, self.media_volume(), self.media_muted());
         // Home Assistant's "Bluetooth pairing" switch follows the window,
@@ -1227,6 +1237,11 @@ impl Brain {
                         self.send_baby_monitor_listener(&listener).await;
                         sent_listener = Some(listener);
                     }
+                }
+                // Turned on or off, a new clip, or clips that got too old.
+                Ok(()) = kept_wakes.changed() => {
+                    let until = kept_wakes.borrow_and_update().switch.until_unix();
+                    self.kept_wakes_changed(until);
                 }
                 _ = tick.tick() => self.tick().await,
                 _ = async {
@@ -1301,6 +1316,14 @@ impl Brain {
             state: self.debugging.is_some(),
         })
         .await;
+    }
+
+    /// Keep the end for after a restart.
+    fn kept_wakes_changed(&mut self, until: Option<u64>) {
+        let was = std::mem::replace(&mut self.settings.keep_wake_audio_until, until);
+        if was != until {
+            self.store.save(&self.settings);
+        }
     }
 
     async fn send(&self, ev: DeviceEvent) {
@@ -1759,6 +1782,7 @@ impl Brain {
             baby_monitor: self.shared.baby_monitor.snapshot(),
             in_group: self.in_group(),
             debugging: self.debugging,
+            kept_wakes: self.shared.kept_wakes.view(),
             call: self.call.view(),
             call_end: self
                 .call_end
@@ -4292,6 +4316,24 @@ impl Brain {
         .await;
         self.event("voice_assistant", "wake_word").await;
         self.start_run(Some(phrase)).await;
+        // Its audio is kept only when the ring shows that it listens (ADR 0051).
+        self.refresh();
+        if self.ring_shows_listening()
+            && let Some((id, score)) = &self.last_wake
+        {
+            self.shared.kept_wakes.confirm(id, *score, Instant::now());
+        }
+    }
+
+    /// Someone in the room can see that the satellite listens: no confirmation
+    /// and no test pattern is in the way, and the ring isn't turned down to 0.
+    fn ring_shows_listening(&self) -> bool {
+        let ring = self.leds.borrow();
+        // The test pattern has a Listening step of its own.
+        self.led_test.is_none()
+            && matches!(ring.base, Effect::Listening | Effect::ListeningAt(_))
+            && ring.brightness > 0
+            && ring.reset.is_none()
     }
 
     async fn start_run(&mut self, wake_phrase: Option<String>) {
@@ -4792,6 +4834,7 @@ impl Brain {
     async fn tick(&mut self) {
         self.restart_for_update().await;
         let now = Instant::now();
+        self.shared.kept_wakes.tick(now, SystemTime::now());
         if self.bt_pairing_until.is_some_and(|(until, _)| now >= until) {
             tracing::info!("bluetooth: pairing window closed");
             self.bt_pairing_until = None;
@@ -4960,6 +5003,9 @@ impl Brain {
         {
             tracing::info!("enrollment ended: {why}");
         }
+        self.shared
+            .kept_wakes
+            .set_in_use(self.call.is_busy() || self.enrolling());
         let phase = self.api_phase();
         if phase != std::mem::replace(&mut self.was_phase, phase) {
             crate::timeline::phase(phase);
@@ -4982,7 +5028,9 @@ impl Brain {
                 Some(
                     crate::auth::Purpose::Recording
                     | crate::auth::Purpose::DebuggingText
-                    | crate::auth::Purpose::Enroll,
+                    | crate::auth::Purpose::Enroll
+                    | crate::auth::Purpose::KeepWakeAudio
+                    | crate::auth::Purpose::DownloadWakeAudio,
                 ) => Effect::ConfirmRecording,
                 _ => Effect::Confirm,
             }

@@ -39,13 +39,22 @@ pub enum Purpose {
     /// no password, since no audio leaves it. Bound to a session when the
     /// caller has one.
     Enroll,
+    /// Keeping the audio of wakes (ADR 0051). Bound to a session like a
+    /// recording.
+    KeepWakeAudio,
+    /// One download of the kept wakes (ADR 0051), bound the same way.
+    DownloadWakeAudio,
 }
 
 impl Purpose {
     fn grant_ttl(self) -> Duration {
         match self {
             Purpose::Password => GRANT_TTL,
-            Purpose::Recording | Purpose::DebuggingText | Purpose::Enroll => RECORDING_GRANT_TTL,
+            Purpose::Recording
+            | Purpose::DebuggingText
+            | Purpose::Enroll
+            | Purpose::KeepWakeAudio
+            | Purpose::DownloadWakeAudio => RECORDING_GRANT_TTL,
         }
     }
 }
@@ -141,6 +150,17 @@ impl Grants {
         session: Option<&str>,
         now: Instant,
     ) -> bool {
+        self.consume_at(presented, purpose, session, now).is_some()
+    }
+
+    /// As [`Grants::consume`], and when Action was pressed for it.
+    pub fn consume_at(
+        &mut self,
+        presented: &str,
+        purpose: Purpose,
+        session: Option<&str>,
+        now: Instant,
+    ) -> Option<Instant> {
         let mut found = None;
         for (i, h) in self.held.iter().enumerate() {
             let grant = same(h.grant.as_bytes(), presented.as_bytes());
@@ -157,13 +177,7 @@ impl Grants {
                 found = Some(i);
             }
         }
-        match found {
-            Some(i) => {
-                self.held.remove(i);
-                true
-            }
-            None => false,
-        }
+        found.map(|i| self.held.remove(i).at)
     }
 }
 

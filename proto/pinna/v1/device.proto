@@ -264,9 +264,11 @@ service DeviceService {
   // Asks for someone at the satellite: for 60 seconds the ring shows the
   // confirm pattern, and the next press of the Action button confirms. The
   // call records the address of the caller. Without a `purpose` it needs no
-  // session. With `CONFIRMATION_PURPOSE_RECORDING` (ADR 0030) or
-  // `CONFIRMATION_PURPOSE_DEBUGGING_TEXT` (ADR 0036), it needs a dashboard
-  // password and a session: without a password it fails with
+  // session. With `CONFIRMATION_PURPOSE_RECORDING` (ADR 0030),
+  // `CONFIRMATION_PURPOSE_DEBUGGING_TEXT` (ADR 0036),
+  // `CONFIRMATION_PURPOSE_KEEP_WAKE_AUDIO` or
+  // `CONFIRMATION_PURPOSE_DOWNLOAD_WAKE_AUDIO` (ADR 0051), it needs a
+  // dashboard password and a session: without a password it fails with
   // `failed_precondition`, and without a session with `unauthenticated`.
   // With `CONFIRMATION_PURPOSE_ENROLL`, for `PeopleService.Enroll`, it needs
   // neither.
@@ -307,6 +309,31 @@ service DeviceService {
   // Ends the running recording or voice enrollment, from any signed-in
   // dashboard. Does nothing when neither runs.
   rpc StopRecording(StopRecordingRequest) returns (StopRecordingResponse);
+  // Keeps the audio of the next wakes for 7 days (ADR 0051), or sets a new 7
+  // days while it runs, which leaves what is kept. The satellite keeps the
+  // last 20 wakes that started a request on it, each with up to 3 seconds
+  // before the wake and 1 second after it. They stay in memory: a restart
+  // deletes them. Nothing is kept while the microphones are off. Needs a
+  // dashboard password, a session, and the grant of a
+  // `CONFIRMATION_PURPOSE_KEEP_WAKE_AUDIO` confirmation that this session
+  // asked for, at most 10 seconds old. A new password, removing it and
+  // `SignOutEverywhere` turn it off. Fails with `failed_precondition` when no
+  // password is set, with `unauthenticated` without a session, and with
+  // `permission_denied` for a grant that has expired, was already used or
+  // belongs to another browser.
+  rpc StartKeepingWakeAudio(StartKeepingWakeAudioRequest) returns (StartKeepingWakeAudioResponse);
+  // Stops keeping the audio of wakes and deletes what was kept. Does nothing
+  // while it is off.
+  rpc StopKeepingWakeAudio(StopKeepingWakeAudioRequest) returns (StopKeepingWakeAudioResponse);
+  // Returns the audio of the kept wakes, oldest first, and leaves it on the
+  // satellite. Needs a dashboard password, a session, and the grant of a
+  // `CONFIRMATION_PURPOSE_DOWNLOAD_WAKE_AUDIO` confirmation that this session
+  // asked for, at most 10 seconds old. A wake after the press is not in the
+  // answer. Fails with `failed_precondition` while nothing is kept or when no
+  // password is set, with `unauthenticated` without a session, and with
+  // `permission_denied` for a grant that has expired, was already used or
+  // belongs to another browser.
+  rpc DownloadWakeAudio(DownloadWakeAudioRequest) returns (DownloadWakeAudioResponse);
   // Turns debugging on for a time, or replaces the time and what it records
   // while it runs (ADR 0036). Debugging records the phases and events, and the
   // metadata of every request that the satellite sends to a service. With
@@ -646,6 +673,33 @@ message Status {
   // chosen with `Settings.audio_output` (ADR 0004). It is unset on a satellite
   // without a jack.
   AudioOutputStatus audio_output = 40;
+  // The audio of the last wakes that the satellite keeps (ADR 0051). It is
+  // unset while that is off.
+  WakeAudio wake_audio = 41;
+}
+
+// The audio of the last wakes, kept in memory for a download (ADR 0051).
+message WakeAudio {
+  // The seconds until it turns off and the audio is deleted. It is 0 while
+  // `waiting_for_clock` is true.
+  uint32 seconds_left = 1;
+  // It was on before a restart, and the satellite doesn't have the time yet.
+  // Nothing is kept until it does.
+  bool waiting_for_clock = 2;
+  // The kept wakes, oldest first. At most 20.
+  repeated KeptWake wakes = 3;
+}
+
+// A wake whose audio is kept.
+message KeptWake {
+  // When the wake word was detected, in milliseconds since the Unix epoch.
+  uint64 unix_ms = 1;
+  // The wake word's id, such as `alexa_v0.1`.
+  string id = 2;
+  // The wake word's phrase, such as "Alexa".
+  string phrase = 3;
+  // The detector's score, 0 to 1.
+  float score = 4;
 }
 
 // Where the satellite's sound goes now.
@@ -2284,6 +2338,15 @@ enum ConfirmationPurpose {
   // good for 10 seconds, for the session that asked whenever there is one,
   // and the ring shows the recording pattern.
   CONFIRMATION_PURPOSE_ENROLL = 3;
+  // Keeping the audio of wakes (ADR 0051), for `StartKeepingWakeAudio`. Like a
+  // recording, it needs a dashboard password and a session, the ring circles in
+  // the Listening colour, and the grant is good for 10 seconds, for the session
+  // that asked.
+  CONFIRMATION_PURPOSE_KEEP_WAKE_AUDIO = 4;
+  // One download of the kept wakes (ADR 0051), for `DownloadWakeAudio`: what is
+  // kept at the press. The rest is as for
+  // `CONFIRMATION_PURPOSE_KEEP_WAKE_AUDIO`.
+  CONFIRMATION_PURPOSE_DOWNLOAD_WAKE_AUDIO = 5;
 }
 
 message StartConfirmationRequest {
@@ -2334,8 +2397,9 @@ message WatchConfirmationResponse {
   ConfirmationState state = 1;
   // The seconds left while the confirmation waits. It is 0 in the other states.
   uint32 seconds_left = 2;
-  // A one-time grant that is valid for 5 minutes, or 10 seconds for a recording
-  // or the debugging text. It is set with `CONFIRMATION_STATE_CONFIRMED` only.
+  // A one-time grant that is valid for 5 minutes for the dashboard password,
+  // and for 10 seconds for every other purpose. It is set with
+  // `CONFIRMATION_STATE_CONFIRMED` only.
   string grant = 3;
 }
 
@@ -2425,6 +2489,43 @@ message RecordingEnded {
 message StopRecordingRequest {}
 
 message StopRecordingResponse {}
+
+message StartKeepingWakeAudioRequest {
+  // The grant of a `CONFIRMATION_PURPOSE_KEEP_WAKE_AUDIO` confirmation that
+  // this session asked for.
+  string grant = 1;
+}
+
+message StartKeepingWakeAudioResponse {}
+
+message StopKeepingWakeAudioRequest {}
+
+message StopKeepingWakeAudioResponse {}
+
+message DownloadWakeAudioRequest {
+  // The grant of a `CONFIRMATION_PURPOSE_DOWNLOAD_WAKE_AUDIO` confirmation that
+  // this session asked for.
+  string grant = 1;
+}
+
+message DownloadWakeAudioResponse {
+  // The kept wakes with their audio, oldest first.
+  repeated WakeAudioClip clips = 1;
+}
+
+// The audio of a wake.
+message WakeAudioClip {
+  // The wake, as `Status.wake_audio` lists it.
+  KeptWake wake = 1;
+  // The audio that the wake word detector got: 16 kHz, mono, signed 16-bit
+  // little-endian.
+  bytes pcm = 2;
+  // How many samples come before the detector's decision. At most 48640, and
+  // fewer when the detector had just started, for example after the
+  // microphones were turned on. The 16000 samples after them are the second
+  // that followed.
+  uint32 decision_sample = 3;
+}
 
 // What a token opens.
 enum TokenKind {

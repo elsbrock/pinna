@@ -773,9 +773,11 @@ Returns one field, `security`: [`Security`](#security).
 Asks for someone at the satellite: for 60 seconds the ring shows the
 confirm pattern, and the next press of the Action button confirms. The
 call records the address of the caller. Without a `purpose` it needs no
-session. With `CONFIRMATION_PURPOSE_RECORDING` or
-`CONFIRMATION_PURPOSE_DEBUGGING_TEXT`, it needs a dashboard
-password and a session: without a password it fails with
+session. With `CONFIRMATION_PURPOSE_RECORDING`,
+`CONFIRMATION_PURPOSE_DEBUGGING_TEXT`,
+`CONFIRMATION_PURPOSE_KEEP_WAKE_AUDIO` or
+`CONFIRMATION_PURPOSE_DOWNLOAD_WAKE_AUDIO`, it needs a
+dashboard password and a session: without a password it fails with
 `failed_precondition`, and without a session with `unauthenticated`.
 With `CONFIRMATION_PURPOSE_ENROLL`, for `PeopleService.Enroll`, it needs
 neither.
@@ -816,7 +818,7 @@ Streams messages with these fields:
 | --- | --- | --- |
 | `state` | [`ConfirmationState`](#confirmationstate) | How the confirmation stands. Every state but `CONFIRMATION_STATE_WAITING` ends the stream. |
 | `seconds_left` | `uint32` | The seconds left while the confirmation waits. It is 0 in the other states. |
-| `grant` | `string` | A one-time grant that is valid for 5 minutes, or 10 seconds for a recording or the debugging text. It is set with `CONFIRMATION_STATE_CONFIRMED` only. |
+| `grant` | `string` | A one-time grant that is valid for 5 minutes for the dashboard password, and for 10 seconds for every other purpose. It is set with `CONFIRMATION_STATE_CONFIRMED` only. |
 
 ### CancelConfirmation
 
@@ -877,6 +879,61 @@ dashboard. Does nothing when neither runs.
 The request is empty.
 
 The response is empty.
+
+### StartKeepingWakeAudio
+
+Keeps the audio of the next wakes for 7 days, or sets a new 7
+days while it runs, which leaves what is kept. The satellite keeps the
+last 20 wakes that started a request on it, each with up to 3 seconds
+before the wake and 1 second after it. They stay in memory: a restart
+deletes them. Nothing is kept while the microphones are off. Needs a
+dashboard password, a session, and the grant of a
+`CONFIRMATION_PURPOSE_KEEP_WAKE_AUDIO` confirmation that this session
+asked for, at most 10 seconds old. A new password, removing it and
+`SignOutEverywhere` turn it off. Fails with `failed_precondition` when no
+password is set, with `unauthenticated` without a session, and with
+`permission_denied` for a grant that has expired, was already used or
+belongs to another browser.
+
+Request:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `grant` | `string` | The grant of a `CONFIRMATION_PURPOSE_KEEP_WAKE_AUDIO` confirmation that this session asked for. |
+
+The response is empty.
+
+### StopKeepingWakeAudio
+
+Stops keeping the audio of wakes and deletes what was kept. Does nothing
+while it is off.
+
+The request is empty.
+
+The response is empty.
+
+### DownloadWakeAudio
+
+Returns the audio of the kept wakes, oldest first, and leaves it on the
+satellite. Needs a dashboard password, a session, and the grant of a
+`CONFIRMATION_PURPOSE_DOWNLOAD_WAKE_AUDIO` confirmation that this session
+asked for, at most 10 seconds old. A wake after the press is not in the
+answer. Fails with `failed_precondition` while nothing is kept or when no
+password is set, with `unauthenticated` without a session, and with
+`permission_denied` for a grant that has expired, was already used or
+belongs to another browser.
+
+Request:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `grant` | `string` | The grant of a `CONFIRMATION_PURPOSE_DOWNLOAD_WAKE_AUDIO` confirmation that this session asked for. |
+
+Response:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `clips` | repeated [`WakeAudioClip`](#wakeaudioclip) | The kept wakes with their audio, oldest first. |
 
 ### StartDebugging
 
@@ -2389,6 +2446,17 @@ and ends with the final one, which has `JOIN_STAGE_TRIAL` or
 | `fallback` | `string` | With `JOIN_STAGE_FAILED` and `JOIN_STAGE_TRIAL`: the name of the network that the satellite goes back to. It is empty for none. |
 | `keep_seconds` | `uint32` | With `JOIN_STAGE_TRIAL`: the seconds left to keep the network. |
 
+### KeptWake
+
+A wake whose audio is kept.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `unix_ms` | `uint64` | When the wake word was detected, in milliseconds since the Unix epoch. |
+| `id` | `string` | The wake word's id, such as `alexa_v0.1`. |
+| `phrase` | `string` | The wake word's phrase, such as "Alexa". |
+| `score` | `float` | The detector's score, 0 to 1. |
+
 ### LastBoot
 
 How the boot before this one ended.
@@ -3183,6 +3251,7 @@ The state of the satellite.
 | `next_reminder` | [`NextReminder`](#nextreminder) | The reminder or alarm that comes due next in the satellite's time zone. Unset when none is set, and in Home Assistant mode. |
 | `call` | [`Call`](#call) | The call with another member of the satellite group. It is unset when there is none. The phase doesn't change during a call. |
 | `audio_output` | [`AudioOutputStatus`](#audiooutputstatus) | The output that plays and the 3.5 mm jack, as they are, not only as chosen with `Settings.audio_output`. It is unset on a satellite without a jack. |
+| `wake_audio` | [`WakeAudio`](#wakeaudio) | The audio of the last wakes that the satellite keeps. It is unset while that is off. |
 
 ### TimelineBatch
 
@@ -3307,6 +3376,26 @@ The update channel's checks.
 | `error` | `string` | Why the last check failed, in words for people. It is empty when the check succeeded. A failed check keeps the release that an earlier one found. |
 | `no_release` | `bool` | The last check succeeded and the channel has no release yet. |
 | `next_unix_ms` | `uint64` | When the next scheduled check runs, in milliseconds since the Unix epoch. It is 0 while Updates is off. |
+
+### WakeAudio
+
+The audio of the last wakes, kept in memory for a download.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `seconds_left` | `uint32` | The seconds until it turns off and the audio is deleted. It is 0 while `waiting_for_clock` is true. |
+| `waiting_for_clock` | `bool` | It was on before a restart, and the satellite doesn't have the time yet. Nothing is kept until it does. |
+| `wakes` | repeated [`KeptWake`](#keptwake) | The kept wakes, oldest first. At most 20. |
+
+### WakeAudioClip
+
+The audio of a wake.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `wake` | [`KeptWake`](#keptwake) | The wake, as `Status.wake_audio` lists it. |
+| `pcm` | `bytes` | The audio that the wake word detector got: 16 kHz, mono, signed 16-bit little-endian. |
+| `decision_sample` | `uint32` | How many samples come before the detector's decision. At most 48640, and fewer when the detector had just started, for example after the microphones were turned on. The 16000 samples after them are the second that followed. |
 
 ### WakeEvent
 
@@ -3581,6 +3670,8 @@ purpose.
 | `CONFIRMATION_PURPOSE_RECORDING` | A recording. It needs a dashboard password and a session. The ring circles in the Listening colour instead of the confirm pattern, and the grant is good for 10 seconds, for the session that asked. |
 | `CONFIRMATION_PURPOSE_DEBUGGING_TEXT` | What was said, in the debugging timeline. Like a recording, it needs a dashboard password and a session, the ring circles in the Listening colour, and the grant is good for 10 seconds, for the session that asked. |
 | `CONFIRMATION_PURPOSE_ENROLL` | Enrolling a voice: a press of Action at the satellite, so the person enrolling is there. It needs no dashboard password: no audio leaves the satellite, only a voiceprint is stored on it. The grant is good for 10 seconds, for the session that asked whenever there is one, and the ring shows the recording pattern. |
+| `CONFIRMATION_PURPOSE_KEEP_WAKE_AUDIO` | Keeping the audio of wakes, for `StartKeepingWakeAudio`. Like a recording, it needs a dashboard password and a session, the ring circles in the Listening colour, and the grant is good for 10 seconds, for the session that asked. |
+| `CONFIRMATION_PURPOSE_DOWNLOAD_WAKE_AUDIO` | One download of the kept wakes, for `DownloadWakeAudio`: what is kept at the press. The rest is as for `CONFIRMATION_PURPOSE_KEEP_WAKE_AUDIO`. |
 
 ### ConfirmationState
 

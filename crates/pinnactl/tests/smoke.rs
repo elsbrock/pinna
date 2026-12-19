@@ -431,6 +431,30 @@ impl DeviceService for Fake {
         Err(ConnectError::unimplemented("fake"))
     }
 
+    async fn start_keeping_wake_audio(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, StartKeepingWakeAudioRequest>,
+    ) -> ServiceResult<StartKeepingWakeAudioResponse> {
+        Err(ConnectError::unimplemented("fake"))
+    }
+
+    async fn stop_keeping_wake_audio(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, StopKeepingWakeAudioRequest>,
+    ) -> ServiceResult<StopKeepingWakeAudioResponse> {
+        Err(ConnectError::unimplemented("fake"))
+    }
+
+    async fn download_wake_audio(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, DownloadWakeAudioRequest>,
+    ) -> ServiceResult<DownloadWakeAudioResponse> {
+        Err(ConnectError::unimplemented("fake"))
+    }
+
     async fn start_debugging(
         &self,
         _: RequestContext,

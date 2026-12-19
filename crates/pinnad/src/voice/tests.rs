@@ -2977,3 +2977,175 @@ async fn a_reset_at_the_device_that_cant_restart_shows_the_error() {
         Some((Effect::Error, _))
     ));
 }
+
+// --- the audio of wakes (ADR 0051) ------------------------------------------
+
+/// Feed `count` frames to the store of kept wakes, as the capture does.
+fn hear(d: &Device, count: usize) {
+    for _ in 0..count {
+        d.brain
+            .shared
+            .kept_wakes
+            .frame(&[1; 320], true, false, Instant::now());
+    }
+}
+
+/// The detector fires on the wake word that `Device::wake` then sends, with
+/// the start pattern gone from the ring.
+fn detect(d: &mut Device) {
+    d.brain.boot_done = true;
+    let kept = &d.brain.shared.kept_wakes;
+    kept.start(Instant::now(), SystemTime::now());
+    for _ in 0..crate::kept_wakes::BEFORE_FRAMES {
+        kept.frame(&[1; 320], true, false, Instant::now());
+    }
+    kept.detected("alexa_v0.1", "Alexa", 0.9, SystemTime::now());
+}
+
+/// How many clips there are once every wait is over.
+fn kept(d: &Device) -> usize {
+    hear(d, 200);
+    d.brain.snapshot().kept_wakes.clips.len()
+}
+
+#[tokio::test]
+async fn the_audio_of_a_wake_is_kept_when_it_starts_a_request() {
+    let mut d = Device::new();
+    d.ha(HaCommand::VoiceSubscribed(true)).await;
+    detect(&mut d);
+    d.wake().await;
+    assert!(matches!(d.brain.phase, Phase::Starting(_)));
+    assert_eq!(kept(&d), 1);
+    assert_eq!(d.brain.snapshot().kept_wakes.clips[0].phrase, "Alexa");
+}
+
+#[tokio::test]
+async fn the_audio_of_a_wake_that_starts_no_request_is_not_kept() {
+    // No voice subscription: the error sounds, and no request starts.
+    let mut d = Device::new();
+    detect(&mut d);
+    d.wake().await;
+    assert_eq!(d.brain.phase, Phase::Idle);
+    assert_eq!(kept(&d), 0);
+
+    // It only stops a timer alarm.
+    let mut d = Device::new();
+    d.ha(HaCommand::VoiceSubscribed(true)).await;
+    d.brain.ringing = Some(crate::voice::reminders::Ringing::timer(
+        "tea",
+        Instant::now(),
+    ));
+    detect(&mut d);
+    d.wake().await;
+    assert!(d.brain.ringing.is_none());
+    assert_eq!(kept(&d), 0);
+
+    // A calibration counts it.
+    let mut d = Device::new();
+    d.ha(HaCommand::VoiceSubscribed(true)).await;
+    d.brain.calibration = Some(crate::calibration::Calibration::start(
+        d.brain.settings.wake_sensitivity,
+        Instant::now(),
+    ));
+    detect(&mut d);
+    d.wake().await;
+    assert_eq!(kept(&d), 0);
+
+    // In a call.
+    let mut d = Device::new();
+    in_a_call(&mut d).await;
+    detect(&mut d);
+    d.wake().await;
+    assert_eq!(kept(&d), 0);
+}
+
+/// A request can start while the ring shows something else, or nothing: then
+/// nobody could see that the satellite listened.
+#[tokio::test]
+async fn the_audio_of_a_wake_is_not_kept_when_the_ring_does_not_show_listening() {
+    let mut d = Device::new();
+    d.ha(HaCommand::VoiceSubscribed(true)).await;
+    let (pressed, _press) = oneshot::channel();
+    d.brain
+        .handle(Input::Presence(Presence {
+            until: Instant::now() + Duration::from_secs(60),
+            purpose: crate::auth::Purpose::Password,
+            pressed,
+        }))
+        .await;
+    detect(&mut d);
+    d.wake().await;
+    assert!(matches!(d.brain.phase, Phase::Starting(_)));
+    assert_eq!(kept(&d), 0, "the ring asks for a press");
+
+    let mut d = Device::new();
+    d.ha(HaCommand::VoiceSubscribed(true)).await;
+    d.brain.led_test = Some(Instant::now());
+    detect(&mut d);
+    d.wake().await;
+    assert_eq!(kept(&d), 0, "the ring runs its test pattern");
+
+    let mut d = Device::new();
+    d.ha(HaCommand::VoiceSubscribed(true)).await;
+    d.brain.settings.led_brightness = 0;
+    detect(&mut d);
+    d.wake().await;
+    assert_eq!(kept(&d), 0, "the ring is dark");
+}
+
+#[tokio::test]
+async fn a_call_and_an_enrollment_are_not_held_for_a_wake() {
+    let mut d = Device::new();
+    in_a_call(&mut d).await;
+    d.brain.refresh();
+    detect(&mut d);
+    let kept = d.brain.shared.kept_wakes.clone();
+    kept.confirm("alexa_v0.1", 0.9, Instant::now());
+    hear(&d, 200);
+    assert_eq!(kept.view().clips, []);
+}
+
+#[tokio::test]
+async fn in_a_group_only_the_member_that_answers_keeps_the_audio() {
+    let mut d = Device::with_claims(Some(FakeClaims::new(true, true)));
+    d.ha(HaCommand::VoiceSubscribed(true)).await;
+    detect(&mut d);
+    d.wake().await;
+    d.brain
+        .handle(Input::Claim(heard("alexa_v0.1", -20.0)))
+        .await;
+    assert_eq!(d.brain.answered_by, "Kitchen");
+    assert_eq!(kept(&d), 0);
+
+    let mut d = Device::with_claims(Some(FakeClaims::new(true, true)));
+    d.ha(HaCommand::VoiceSubscribed(true)).await;
+    detect(&mut d);
+    d.wake().await;
+    hear(&d, 10);
+    let token = d.brain.pending.as_ref().unwrap().token;
+    d.brain.handle(Input::Arbitrate { token }).await;
+    assert_eq!(kept(&d), 1);
+}
+
+/// The end is in the settings for a restart; the audio is in no file.
+#[tokio::test]
+async fn the_end_of_keeping_wake_audio_is_saved_and_cleared() {
+    let mut d = Device::new();
+    let wakes = d.brain.shared.kept_wakes.clone();
+    let file = d._dir.path().join("settings.toml");
+    let follow = |d: &mut Device| {
+        let until = d.brain.shared.kept_wakes.view().switch.until_unix();
+        d.brain.kept_wakes_changed(until);
+        std::fs::read_to_string(&file).unwrap()
+    };
+    let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    wakes.start(Instant::now(), wall);
+    let saved = follow(&mut d);
+    assert!(
+        saved.contains("keep_wake_audio_until = 1800604800"),
+        "{saved}"
+    );
+    wakes.stop();
+    let saved = follow(&mut d);
+    assert!(!saved.contains("keep_wake_audio"), "{saved}");
+}

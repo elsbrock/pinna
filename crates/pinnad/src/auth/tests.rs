@@ -928,6 +928,44 @@ async fn a_debugging_text_grant_needs_a_password_its_session_and_ten_seconds() {
     assert_eq!(code(e), ErrorCode::PermissionDenied);
 }
 
+/// ADR 0051: each of the two presses is good for its own purpose only, and
+/// the grant says when Action was pressed.
+#[tokio::test]
+async fn a_wake_audio_grant_is_for_its_purpose_and_session_and_tells_the_press() {
+    let mut rig = rig();
+    let take = |rig: &Rig, purpose, grant: &str, session| {
+        rig.auth.take_wake_audio_grant(purpose, grant, session)
+    };
+    let e = take(&rig, Purpose::KeepWakeAudio, "anything", Some("mine")).unwrap_err();
+    assert_eq!(code(e), ErrorCode::FailedPrecondition);
+
+    rig.with_password().await;
+    let e = take(&rig, Purpose::DownloadWakeAudio, "anything", None).unwrap_err();
+    assert_eq!(code(e), ErrorCode::Unauthenticated);
+
+    let before = Instant::now();
+    let grant = rig
+        .press_for(Purpose::DownloadWakeAudio, Some("mine"))
+        .await;
+    let after = Instant::now();
+    for (purpose, session) in [
+        (Purpose::KeepWakeAudio, "mine"),
+        (Purpose::Recording, "mine"),
+        (Purpose::DownloadWakeAudio, "theirs"),
+    ] {
+        let e = take(&rig, purpose, &grant, Some(session)).unwrap_err();
+        assert_eq!(
+            code(e),
+            ErrorCode::PermissionDenied,
+            "{purpose:?} {session}"
+        );
+    }
+    let pressed = take(&rig, Purpose::DownloadWakeAudio, &grant, Some("mine")).unwrap();
+    assert!((before..=after).contains(&pressed));
+    let e = take(&rig, Purpose::DownloadWakeAudio, &grant, Some("mine")).unwrap_err();
+    assert_eq!(code(e), ErrorCode::PermissionDenied);
+}
+
 #[tokio::test]
 async fn an_enroll_confirmation_needs_no_password_and_its_grant_is_bound_to_a_session() {
     let mut rig = rig();

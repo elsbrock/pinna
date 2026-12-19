@@ -464,9 +464,15 @@ mod tests {
         }
     }
 
+    thread_local! {
+        /// Whether the clock is set, for the test on this thread.
+        static CLOCK_SYNCED: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    }
+
     struct Fixture {
         app: axum::Router,
         auth: Arc<Auth>,
+        kept_wakes: Arc<crate::kept_wakes::KeptWakes>,
         _inputs: mpsc::Receiver<crate::voice::Input>,
         dir: std::path::PathBuf,
     }
@@ -523,8 +529,12 @@ mod tests {
             key_from_image: false,
         };
         let (assistant, people, mcp, auth) = assistant(&dir, status_rx.clone(), in_tx.clone());
+        let kept_wakes = Arc::new(crate::kept_wakes::KeptWakes::new(|| {
+            CLOCK_SYNCED.with(std::cell::Cell::get)
+        }));
         let mut api = DeviceApi::new(info, status_rx, in_tx)
             .with_auth(auth.clone())
+            .with_kept_wakes(kept_wakes.clone())
             .with_timeline(Arc::new(crate::timeline::Timeline::new(mpsc::channel(8).0)));
         if let Some(wifi) = wifi {
             api = api.with_wifi(wifi);
@@ -543,6 +553,7 @@ mod tests {
                 auth.clone(),
             ),
             auth,
+            kept_wakes,
             _inputs: in_rx,
             dir,
         }
@@ -798,6 +809,156 @@ mod tests {
         assert!(body.contains("Turn the microphones on"), "{body}");
         let (status, ..) = send(&f, post(r#"{"minutes":15}"#)).await;
         assert_eq!(status, StatusCode::OK);
+    }
+
+    /// A Connect call with a JSON body, from the browser with `cookie`.
+    fn json_call(procedure: &str, body: &str, cookie: Option<&str>) -> axum::http::Request<Body> {
+        let mut r = call(
+            "pinna.local",
+            &format!("DeviceService/{procedure}"),
+            "application/json",
+            body.as_bytes().to_vec(),
+        );
+        if let Some(cookie) = cookie {
+            r.headers_mut()
+                .insert(header::COOKIE, cookie.parse().unwrap());
+        }
+        r
+    }
+
+    /// Set a password and sign in; the session's cookie.
+    async fn password_and_session(f: &Fixture) -> String {
+        f.auth.set_password_for_test("correct horse").await;
+        let login = axum::http::Request::post("/auth/login")
+            .header(header::HOST, "pinna.local")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"password":"correct horse"}"#))
+            .unwrap();
+        let (status, headers, _) = send(f, login).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let cookie = headers[header::SET_COOKIE].to_str().unwrap();
+        cookie.split_once(';').unwrap().0.to_owned()
+    }
+
+    /// The grant for `purpose`, with Action pressed for it.
+    async fn press(f: &mut Fixture, purpose: &str, cookie: &str) -> String {
+        let body = format!(r#"{{"purpose":"CONFIRMATION_PURPOSE_{purpose}"}}"#);
+        let (status, _, body) = send(f, json_call("StartConfirmation", &body, Some(cookie))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let started: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let mut progress = f
+            .auth
+            .watch_confirmation(started["id"].as_str().unwrap())
+            .unwrap();
+        let Some(crate::voice::Input::Presence(presence)) = f._inputs.recv().await else {
+            panic!("no presence")
+        };
+        presence.pressed.send(()).unwrap();
+        progress.changed().await.unwrap();
+        let auth::ConfirmProgress::Confirmed(grant) = progress.borrow().clone() else {
+            panic!("not confirmed")
+        };
+        grant
+    }
+
+    /// ADR 0051: keeping the audio of wakes needs a password, a session and a
+    /// press of its own, and none of them to stop.
+    #[tokio::test]
+    async fn keeping_wake_audio_needs_a_password_a_session_and_a_press() {
+        let mut f = fixture("wake-audio", false);
+        for (procedure, body) in [
+            ("StartKeepingWakeAudio", r#"{"grant":"x"}"#),
+            ("DownloadWakeAudio", r#"{"grant":"x"}"#),
+            (
+                "StartConfirmation",
+                r#"{"purpose":"CONFIRMATION_PURPOSE_KEEP_WAKE_AUDIO"}"#,
+            ),
+        ] {
+            let (status, _, body) = send(&f, json_call(procedure, body, None)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{procedure}: {body}");
+            assert!(body.contains("failed_precondition"), "{procedure}: {body}");
+            assert!(body.contains("needs a dashboard password"), "{body}");
+        }
+
+        let cookie = password_and_session(&f).await;
+        let (status, ..) = send(&f, json_call("StartKeepingWakeAudio", "{}", None)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let start = |grant: &str| {
+            let body = format!(r#"{{"grant":"{grant}"}}"#);
+            json_call("StartKeepingWakeAudio", &body, Some(&cookie))
+        };
+        let (status, _, body) = send(&f, start("not a grant")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(!f.kept_wakes.view().on());
+
+        // Nobody can tell when the 7 days end: not worth a press.
+        CLOCK_SYNCED.set(false);
+        let ask = r#"{"purpose":"CONFIRMATION_PURPOSE_KEEP_WAKE_AUDIO"}"#;
+        for call in [
+            json_call("StartConfirmation", ask, Some(&cookie)),
+            start("not a grant"),
+        ] {
+            let (status, _, body) = send(&f, call).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert!(body.contains("doesn't have the time"), "{body}");
+        }
+        CLOCK_SYNCED.set(true);
+
+        let grant = press(&mut f, "KEEP_WAKE_AUDIO", &cookie).await;
+        let (status, _, body) = send(&f, start(&grant)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(f.kept_wakes.view().on());
+        let (status, ..) = send(&f, start(&grant)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "a press is good once");
+
+        f.kept_wakes.keep_for_test("alexa_v0.1", "Alexa", 0.9);
+        let stop = json_call("StopKeepingWakeAudio", "{}", Some(&cookie));
+        let (status, ..) = send(&f, stop).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(f.kept_wakes.view(), Default::default());
+    }
+
+    /// ADR 0051: one press lets go what was kept then, once, and it stays on
+    /// the satellite.
+    #[tokio::test]
+    async fn a_download_of_wake_audio_holds_what_was_kept_at_the_press() {
+        let mut f = fixture("wake-audio-download", false);
+        let cookie = password_and_session(&f).await;
+        let download = |grant: &str| {
+            let body = format!(r#"{{"grant":"{grant}"}}"#);
+            json_call("DownloadWakeAudio", &body, Some(&cookie))
+        };
+        f.kept_wakes
+            .start(std::time::Instant::now(), std::time::SystemTime::now());
+        f.kept_wakes.keep_for_test("alexa_v0.1", "Alexa", 0.9);
+        let (status, _, body) = send(&f, download("not a grant")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+        let grant = press(&mut f, "DOWNLOAD_WAKE_AUDIO", &cookie).await;
+        f.kept_wakes.keep_for_test("alexa_v0.1", "Alexa", 0.8);
+        // The press isn't good for keeping more.
+        let body = format!(r#"{{"grant":"{grant}"}}"#);
+        let keep = json_call("StartKeepingWakeAudio", &body, Some(&cookie));
+        assert_eq!(send(&f, keep).await.0, StatusCode::FORBIDDEN);
+
+        let (status, _, body) = send(&f, download(&grant)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let clips = reply["clips"].as_array().unwrap();
+        assert_eq!(clips.len(), 1, "the wake after the press isn't in it");
+        assert_eq!(clips[0]["wake"]["id"], "alexa_v0.1");
+        assert_eq!(clips[0]["wake"]["phrase"], "Alexa");
+        assert_eq!(clips[0]["decisionSample"], 48_640);
+        // 129,280 bytes of audio in base64.
+        assert_eq!(clips[0]["pcm"].as_str().unwrap().len(), 172_376);
+        assert_eq!(f.kept_wakes.view().clips.len(), 2);
+        let (status, ..) = send(&f, download(&grant)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "a press is good once");
+
+        f.kept_wakes.stop();
+        let (status, _, body) = send(&f, download(&grant)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("No audio is kept any more."), "{body}");
     }
 
     #[tokio::test]

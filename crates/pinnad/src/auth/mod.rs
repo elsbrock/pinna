@@ -67,6 +67,8 @@ const RECORDING_NEEDS_SESSION: &str = "Sign in to record from the microphones.";
 const BAD_RECORDING_GRANT: &str = "The confirmation has expired, was already used or belongs to another browser. Confirm at the satellite again.";
 const TEXT_NEEDS_PASSWORD: &str = "Set a dashboard password to record what was said.";
 const TEXT_NEEDS_SESSION: &str = "Sign in to record what was said.";
+const WAKE_AUDIO_NEEDS_PASSWORD: &str = "Keeping the audio of wakes needs a dashboard password. Set one under System > Password and tokens.";
+const WAKE_AUDIO_NEEDS_SESSION: &str = "Sign in to keep or download the audio of wakes.";
 const NO_RANDOM: &str = "The satellite couldn't make random numbers. Try again.";
 
 /// Why a login didn't give a session.
@@ -222,10 +224,12 @@ impl Auth {
     pub(crate) async fn set_password_for_test(&self, password: &str) {
         let mut hashed = DashboardFile::default();
         credentials::set_password(&mut hashed, password, 1000).unwrap();
+        let key = credentials::new_session_key().unwrap();
         self.save(|file| {
             file.hash = hashed.hash;
             file.salt = hashed.salt;
             file.iterations = hashed.iterations;
+            file.session_key = key;
         })
         .await
         .unwrap();
@@ -368,6 +372,10 @@ impl Auth {
                 Purpose::Recording => ConfirmationPurpose::CONFIRMATION_PURPOSE_RECORDING,
                 Purpose::DebuggingText => ConfirmationPurpose::CONFIRMATION_PURPOSE_DEBUGGING_TEXT,
                 Purpose::Enroll => ConfirmationPurpose::CONFIRMATION_PURPOSE_ENROLL,
+                Purpose::KeepWakeAudio => ConfirmationPurpose::CONFIRMATION_PURPOSE_KEEP_WAKE_AUDIO,
+                Purpose::DownloadWakeAudio => {
+                    ConfirmationPurpose::CONFIRMATION_PURPOSE_DOWNLOAD_WAKE_AUDIO
+                }
             }
             .into(),
             ..Default::default()
@@ -597,6 +605,9 @@ impl Auth {
         if !matches!(purpose, Purpose::Password | Purpose::Enroll) {
             let (no_password, no_session) = match purpose {
                 Purpose::DebuggingText => (TEXT_NEEDS_PASSWORD, TEXT_NEEDS_SESSION),
+                Purpose::KeepWakeAudio | Purpose::DownloadWakeAudio => {
+                    (WAKE_AUDIO_NEEDS_PASSWORD, WAKE_AUDIO_NEEDS_SESSION)
+                }
                 _ => (RECORDING_NEEDS_PASSWORD, RECORDING_NEEDS_SESSION),
             };
             if !credentials::has_password(&self.credentials()) {
@@ -751,6 +762,28 @@ impl Auth {
         } else {
             Err(ConnectError::permission_denied(BAD_RECORDING_GRANT))
         }
+    }
+
+    /// Use a grant for the audio of wakes, as for a recording, from a
+    /// confirmation for `purpose` (ADR 0051). Returns when Action was pressed:
+    /// a download holds what was kept then.
+    pub fn take_wake_audio_grant(
+        &self,
+        purpose: Purpose,
+        grant: &str,
+        session: Option<&str>,
+    ) -> Result<Instant, ConnectError> {
+        if !credentials::has_password(&self.credentials()) {
+            return Err(ConnectError::failed_precondition(WAKE_AUDIO_NEEDS_PASSWORD));
+        }
+        let Some(session) = session else {
+            return Err(ConnectError::unauthenticated(WAKE_AUDIO_NEEDS_SESSION));
+        };
+        self.grants
+            .lock()
+            .unwrap()
+            .consume_at(grant, purpose, Some(session), Instant::now())
+            .ok_or_else(|| ConnectError::permission_denied(BAD_RECORDING_GRANT))
     }
 
     /// Use the grant of an enrollment: from an ENROLL confirmation, at most

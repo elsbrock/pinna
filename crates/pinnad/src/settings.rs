@@ -369,6 +369,10 @@ pub struct Settings {
     /// `None`: automatic.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_output: Option<AudioOutputChoice>,
+    /// Until when the audio of wakes is kept, in Unix seconds (ADR 0051).
+    /// `None`: it isn't. The audio itself is never saved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_wake_audio_until: Option<u64>,
     /// What a press of Action does with nothing on the ring to act on
     /// (ADR 0048). `None`: a request.
     #[serde(
@@ -437,6 +441,7 @@ impl Default for Settings {
             wake_sound_tone: None,
             timer_alarm_sound: None,
             audio_output: None,
+            keep_wake_audio_until: None,
             action_press: None,
             action_press_prompt: None,
             action_double_press: None,

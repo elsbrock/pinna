@@ -18,6 +18,7 @@ mod config;
 mod group;
 mod hotspot;
 mod identity;
+mod kept_wakes;
 mod leds;
 mod logs;
 mod mcp;
@@ -420,6 +421,8 @@ async fn capture_loop(
     tracing::info!("microphone running");
     // The stream changing explains a gap in the debugging timeline.
     let mut status = stream.status();
+    // So does a splice in the audio of a wake (ADR 0051).
+    let mut restarts = stream.status();
     tokio::spawn(async move {
         let mut last = "";
         loop {
@@ -482,6 +485,9 @@ async fn capture_loop(
                 d.reset();
             }
             levels.reset();
+            if shared.kept_wakes.holding() {
+                shared.kept_wakes.interrupted();
+            }
             if shared.baby_monitor.tap.armed() {
                 shared.baby_monitor.muted_frame();
             }
@@ -526,6 +532,20 @@ async fn capture_loop(
             // The detector skipped routed audio; drop its stale history.
             d.reset();
             levels.reset();
+        }
+        // The wakes' audio (ADR 0051): the detector's, and the second after a
+        // detection, wherever that goes. One check while it is off.
+        if restarts.has_changed().unwrap_or(false) {
+            restarts.mark_unchanged();
+            shared.kept_wakes.interrupted();
+        }
+        if shared.kept_wakes.holding() {
+            shared.kept_wakes.frame(
+                &frame,
+                routed.detect_wake && detector.is_some(),
+                routed.reset_detector,
+                std::time::Instant::now(),
+            );
         }
         if routed.detect_wake {
             // Always feed the detector so it keeps its audio context (it needs
@@ -639,6 +659,14 @@ async fn capture_loop(
                             || "level before the gain unknown".to_owned(),
                             |l| l.to_string(),
                         );
+                        if shared.kept_wakes.holding() {
+                            shared.kept_wakes.detected(
+                                &id,
+                                catalogue.phrase(&id),
+                                det.score,
+                                std::time::SystemTime::now(),
+                            );
+                        }
                         let gain = gain.to_string();
                         tracing::info!(
                             "wake word {id:?}: {level}, {gain}, score {:.2}, at {at:.3}",
@@ -1227,12 +1255,17 @@ async fn main() -> Result<()> {
     // With a password and no key, the ESPHome API refuses connections until
     // the owner opens its window.
     auth.attach_esphome(esp.clone());
-    // New sessions, a new password or Sign out everywhere end debugging.
+    // New sessions, a new password or Sign out everywhere end debugging and
+    // delete the audio of wakes (ADR 0051).
     let mut sessions_ended = auth.subscribe_end();
     let ending = timeline.clone();
+    let kept_wakes = shared.kept_wakes.clone();
     tokio::spawn(async move {
         while sessions_ended.changed().await.is_ok() {
             ending.sessions_ended();
+            if kept_wakes.stop() {
+                tracing::info!("wake audio: off, and what was kept is deleted: the sessions ended");
+            }
         }
     });
 
@@ -1321,6 +1354,7 @@ async fn main() -> Result<()> {
         device_api
             .with_auth(auth.clone())
             .with_recorder(recorder.clone())
+            .with_kept_wakes(shared.kept_wakes.clone())
             .with_timeline(timeline)
             .with_reminders(reminders.clone())
             .with_group(group.clone())

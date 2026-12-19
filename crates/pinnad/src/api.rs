@@ -53,6 +53,10 @@ use pinna_api::{
     PlayMediaResponse, RingLight, SetRingLightRequest, SetRingLightResponse,
 };
 use pinna_api::{
+    DownloadWakeAudioRequest, DownloadWakeAudioResponse, StartKeepingWakeAudioRequest,
+    StartKeepingWakeAudioResponse, StopKeepingWakeAudioRequest, StopKeepingWakeAudioResponse,
+};
+use pinna_api::{
     FactoryResetRequest, FactoryResetResponse, ForgetWifiRequest, ForgetWifiResponse,
     JoinWifiRequest, JoinWifiResponse, KeepWifiRequest, KeepWifiResponse, ListSatellitesRequest,
     ListSatellitesResponse, ListTimeZonesRequest, ListTimeZonesResponse, ListWifiRequest,
@@ -130,6 +134,8 @@ pub struct DeviceApi {
     group: Option<Arc<Group>>,
     /// Records the microphones (ADR 0030).
     recorder: Option<Arc<crate::recording::Recorder>>,
+    /// The audio of the last wakes (ADR 0051).
+    kept_wakes: Option<Arc<crate::kept_wakes::KeptWakes>>,
     /// The debugging timeline (ADR 0036).
     timeline: Option<Arc<crate::timeline::Timeline>>,
     /// The reminders and alarms, for the missed count and the next one in
@@ -167,6 +173,7 @@ impl DeviceApi {
             auth: None,
             group: None,
             recorder: None,
+            kept_wakes: None,
             timeline: None,
             reminders: None,
         }
@@ -182,6 +189,30 @@ impl DeviceApi {
     pub fn with_recorder(mut self, recorder: Arc<crate::recording::Recorder>) -> Self {
         self.recorder = Some(recorder);
         self
+    }
+
+    /// Answer the calls about the audio of wakes with `kept` (ADR 0051).
+    pub fn with_kept_wakes(mut self, kept: Arc<crate::kept_wakes::KeptWakes>) -> Self {
+        self.kept_wakes = Some(kept);
+        self
+    }
+
+    /// Refuse to keep the audio of wakes while nobody can tell when its 7 days
+    /// end (ADR 0051). Asked before a press, so it costs none. Without a
+    /// password, that comes first.
+    fn wake_audio_has_the_time(&self) -> Result<(), ConnectError> {
+        if self.auth()?.security(false).password_set && !self.kept_wakes()?.clock_synced() {
+            return Err(ConnectError::failed_precondition(
+                "The satellite doesn't have the time from the network yet. Try again in a minute.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn kept_wakes(&self) -> Result<&Arc<crate::kept_wakes::KeptWakes>, ConnectError> {
+        self.kept_wakes
+            .as_ref()
+            .ok_or_else(|| ConnectError::unavailable("This satellite can't keep audio."))
     }
 
     /// Answer `StartDebugging`, `StopDebugging` and `WatchTimeline` with
@@ -467,6 +498,8 @@ fn render(info: &Info, started: Instant, s: &Snapshot, reminders: Option<&Remind
                 ..Default::default()
             })
         }),
+        wake_audio: wake_audio(&s.kept_wakes, now)
+            .map_or_else(MessageField::none, MessageField::some),
         baby_monitor: MessageField::some(crate::monitor::render(&s.baby_monitor)),
         audio_output: s.audio_output.map_or_else(MessageField::none, |o| {
             MessageField::some(pinna_api::AudioOutputStatus {
@@ -1939,8 +1972,17 @@ impl DeviceService for DeviceApi {
                 Purpose::DebuggingText
             }
             Some(pinna_api::ConfirmationPurpose::CONFIRMATION_PURPOSE_ENROLL) => Purpose::Enroll,
+            Some(pinna_api::ConfirmationPurpose::CONFIRMATION_PURPOSE_KEEP_WAKE_AUDIO) => {
+                Purpose::KeepWakeAudio
+            }
+            Some(pinna_api::ConfirmationPurpose::CONFIRMATION_PURPOSE_DOWNLOAD_WAKE_AUDIO) => {
+                Purpose::DownloadWakeAudio
+            }
             _ => Purpose::Password,
         };
+        if purpose == Purpose::KeepWakeAudio {
+            self.wake_audio_has_the_time()?;
+        }
         let (id, seconds) =
             self.auth()?
                 .start_confirmation(caller(&ctx), purpose, session_cookie(&ctx))?;
@@ -2035,6 +2077,80 @@ impl DeviceService for DeviceApi {
             recorder.stop();
         }
         Response::ok(StopRecordingResponse::default())
+    }
+
+    async fn start_keeping_wake_audio(
+        &self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, StartKeepingWakeAudioRequest>,
+    ) -> ServiceResult<StartKeepingWakeAudioResponse> {
+        let kept = self.kept_wakes()?;
+        self.wake_audio_has_the_time()?;
+        self.auth()?.take_wake_audio_grant(
+            Purpose::KeepWakeAudio,
+            request.grant,
+            session_cookie(&ctx),
+        )?;
+        kept.start(Instant::now(), SystemTime::now());
+        tracing::info!("wake audio: kept for 7 days, asked for by {}", caller(&ctx));
+        Response::ok(StartKeepingWakeAudioResponse::default())
+    }
+
+    async fn stop_keeping_wake_audio(
+        &self,
+        ctx: RequestContext,
+        _request: ServiceRequest<'_, StopKeepingWakeAudioRequest>,
+    ) -> ServiceResult<StopKeepingWakeAudioResponse> {
+        if self.kept_wakes()?.stop() {
+            tracing::info!(
+                "wake audio: turned off by {}; what was kept is deleted",
+                caller(&ctx)
+            );
+        }
+        Response::ok(StopKeepingWakeAudioResponse::default())
+    }
+
+    async fn download_wake_audio(
+        &self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, DownloadWakeAudioRequest>,
+    ) -> ServiceResult<DownloadWakeAudioResponse> {
+        let kept = self.kept_wakes()?;
+        // Before the grant is used up: a refusal doesn't cost a press.
+        let auth = self.auth()?;
+        if auth.security(false).password_set && kept.view().clips.is_empty() {
+            return Err(ConnectError::failed_precondition(
+                "No audio is kept any more.",
+            ));
+        }
+        let pressed = auth.take_wake_audio_grant(
+            Purpose::DownloadWakeAudio,
+            request.grant,
+            session_cookie(&ctx),
+        )?;
+        let clips = kept.clips_at(pressed);
+        if clips.is_empty() {
+            return Err(ConnectError::failed_precondition(
+                "No audio is kept any more.",
+            ));
+        }
+        tracing::info!(
+            "wake audio: {} wakes downloaded by {}",
+            clips.len(),
+            caller(&ctx)
+        );
+        Response::ok(DownloadWakeAudioResponse {
+            clips: clips
+                .into_iter()
+                .map(|clip| pinna_api::WakeAudioClip {
+                    wake: MessageField::some(kept_wake(&clip.info)),
+                    pcm: clip.pcm.into(),
+                    decision_sample: clip.decision_sample,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        })
     }
 
     async fn start_debugging(
@@ -2254,6 +2370,35 @@ pub(crate) fn caller(ctx: &RequestContext) -> IpAddr {
         .map_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), |a| {
             a.ip().to_canonical()
         })
+}
+
+/// The kept wakes as the status shows them; unset while off.
+fn wake_audio(view: &crate::kept_wakes::View, now: Instant) -> Option<pinna_api::WakeAudio> {
+    use crate::kept_wakes::Switch;
+    let (seconds_left, waiting_for_clock) = match view.switch {
+        Switch::Off => return None,
+        Switch::Waiting(_) => (0, true),
+        Switch::On { until, .. } => {
+            let left = until.saturating_duration_since(now);
+            (left.as_secs_f64().ceil() as u32, false)
+        }
+    };
+    Some(pinna_api::WakeAudio {
+        seconds_left,
+        waiting_for_clock,
+        wakes: view.clips.iter().map(kept_wake).collect(),
+        ..Default::default()
+    })
+}
+
+fn kept_wake(info: &crate::kept_wakes::Info) -> pinna_api::KeptWake {
+    pinna_api::KeptWake {
+        unix_ms: info.unix_ms,
+        id: info.id.clone(),
+        phrase: info.phrase.clone(),
+        score: info.score,
+        ..Default::default()
+    }
 }
 
 /// The call carries a valid session (the web listener's check says so).
@@ -3275,6 +3420,30 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(follows.reply_volume, None);
+    }
+
+    /// ADR 0051: unset while off, without an end while the clock can't be
+    /// trusted, and with each wake's time, word and score while on.
+    #[test]
+    fn the_status_lists_the_kept_wakes() {
+        let kept = crate::kept_wakes::KeptWakes::new(|| true);
+        let now = Instant::now();
+        assert!(wake_audio(&kept.view(), now).is_none());
+
+        kept.restore(u64::MAX);
+        let waiting = wake_audio(&kept.view(), now).unwrap();
+        assert!(waiting.waiting_for_clock);
+        assert_eq!(waiting.seconds_left, 0);
+
+        kept.start(now, SystemTime::now());
+        kept.keep_for_test("alexa_v0.1", "Alexa", 0.9);
+        let on = wake_audio(&kept.view(), now + std::time::Duration::from_secs(60)).unwrap();
+        assert!(!on.waiting_for_clock);
+        assert_eq!(on.seconds_left, 7 * 24 * 3600 - 60);
+        assert_eq!(on.wakes.len(), 1);
+        assert_eq!(on.wakes[0].phrase, "Alexa");
+        assert_eq!(on.wakes[0].score, 0.9);
+        assert!(on.wakes[0].unix_ms > 0);
     }
 
     #[tokio::test]
