@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simon Elsbrock <simon@iodev.org>
+Date: Sat, 19 Dec 2026 22:00:00 +0100
+Subject: [PATCH] ASoC: mediatek: mt8519: survive an amplifier fault interrupt
+
+The Echo Dot (5th gen)'s sound card requests the amplifier's fault
+interrupt with the card as the handler's argument, and the handler gave
+that argument to dev_info() as a struct device. dev_info() then follows
+whatever the card holds where a device keeps its driver and bus, in hard
+interrupt context, where a bad access panics the kernel. A C2N6L4 with
+the TAS2764 panicked this way on 0.9.1. Log on the card's device.
+
+Two more ways to crash in the same path:
+
+- The interrupt was requested before its work queue was allocated, and
+  stayed requested when the allocation failed, so a fault could queue
+  work on a NULL queue. Allocate the queue first.
+- Nothing freed the interrupt or the queue. When the driver was unbound,
+  or its probe failed later on, the card's data was freed under a handler
+  that still ran. Release both before the card's data.
+
+---
+--- a/sound/soc/mediatek/mt8519/mendocino.c
++++ b/sound/soc/mediatek/mt8519/mendocino.c
+@@ -2341,12 +2341,12 @@
+  * mendocino_woofer_irq_callback
+  * Interrupt callback for Woofer Amplifier FAULT and OTW
+  * *********************************************************************/
+-static irqreturn_t mendocino_woofer_irq_callback(int irq, void *dev)
++static irqreturn_t mendocino_woofer_irq_callback(int irq, void *data)
+ {
+-	struct snd_soc_card *card = &mt8519_mendocino_card;
++	struct snd_soc_card *card = data;
+ 	struct mt8519_mendocino_priv *priv = snd_soc_card_get_drvdata(card);
+ 
+-	dev_info(dev, "%s: irq: %d\n", __func__, irq);
++	dev_info(card->dev, "%s: irq: %d\n", __func__, irq);
+ 
+ 	if (!priv->woofer_irq_enabled || IS_ERR(priv->woofer_irq_gpiopin)) {
+ 		pr_err("%s: enabled=%d. woofer_irq_gpio=%d  Cannot proceed!\n",
+@@ -2362,6 +2362,21 @@
+ 	return IRQ_HANDLED;
+ }
+ 
++/*
++ * Runs before the card's data is freed, which the handler and its work use.
++ * The interrupt stays disabled until it's freed, so that work which is still
++ * queued can't enable it without a handler.
++ */
++static void mendocino_irq_release(void *data)
++{
++	struct snd_soc_card *card = data;
++	struct mt8519_mendocino_priv *priv = snd_soc_card_get_drvdata(card);
++
++	disable_irq(priv->woofer_irq);
++	destroy_workqueue(priv->woofer_wq);
++	free_irq(priv->woofer_irq, card);
++}
++
+ static int mendocino_irq_probe(struct snd_soc_card *card)
+ {
+ 	struct mt8519_mendocino_priv *priv = snd_soc_card_get_drvdata(card);
+@@ -2393,14 +2408,7 @@
+ 
+ 	priv->woofer_irq = gpiod_to_irq(woofer_irq_gpiopin);
+ 
+-	ret = request_irq(priv->woofer_irq, mendocino_woofer_irq_callback,
+-			  IRQF_TRIGGER_FALLING, "wooferirq-eint", card);
+-	if (ret) {
+-		dev_err(card->dev, "%s: woofer_irq request_irq failed. Error=%d\n",
+-			__func__, ret);
+-		return ret;
+-	}
+-
++	/* The handler queues work from the moment it's requested. */
+ 	priv->woofer_wq = alloc_workqueue("mendocino_woofer_irq_wq",
+ 					       WQ_MEM_RECLAIM, 0);
+ 	if (!priv->woofer_wq) {
+@@ -2410,6 +2418,19 @@
+ 
+ 	INIT_WORK(&priv->woofer_work, mendocino_woofer_irq_work);
+ 
++	ret = request_irq(priv->woofer_irq, mendocino_woofer_irq_callback,
++			  IRQF_TRIGGER_FALLING, "wooferirq-eint", card);
++	if (ret) {
++		dev_err(card->dev, "%s: woofer_irq request_irq failed. Error=%d\n",
++			__func__, ret);
++		destroy_workqueue(priv->woofer_wq);
++		return ret;
++	}
++
++	ret = devm_add_action_or_reset(card->dev, mendocino_irq_release, card);
++	if (ret)
++		return ret;
++
+ 	dev_info(card->dev, "%s: woofer_irq gpio=%d irq=%d, deb=%d\n",
+ 		 __func__, desc_to_gpio(woofer_irq_gpiopin), priv->woofer_irq,
+ 		 woofer_irq_debounce);

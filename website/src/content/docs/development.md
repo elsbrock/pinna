@@ -126,6 +126,7 @@ python3 tests/kernel/test-mt8519-mclk.py
 python3 tests/kernel/test-mt8519-etdm-params.py
 python3 tests/kernel/test-mt8519-bt-wait.py
 python3 tests/kernel/test-mt8519-one-stream.py
+python3 tests/kernel/test-mt8519-amp-irq.py
 ```
 
 They need `cc` and the patched source in `build/linux`. They compile the actual
