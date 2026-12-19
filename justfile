@@ -244,6 +244,7 @@ wakeword-parity:
 # end-to-end: pinnad + real wake word on a WAV fixture, aioesphomeapi playing Home Assistant
 e2e:
     cargo build --release -p pinnad
+    cargo build --release -p pinna-wakeword --example wakebench
     uv run --with aioesphomeapi==46.30.0 --with pytest pytest tests/e2e -q -s
 
 # boot the real image under QEMU and check it (needs: just kernel-qemu image)
