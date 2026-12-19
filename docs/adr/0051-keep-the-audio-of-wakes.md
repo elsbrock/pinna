@@ -1,11 +1,11 @@
 # ADR 0051: The satellite can keep the audio of its last wakes for a download
 
-Status: proposed (2026-12-19), revised after a product review the same day.
-Builds on ADR 0013 (wake words), ADR 0029 (the dashboard password and the
-confirmation at the device) and ADR 0030 (recording the microphones). Amends
-ADR 0030: audio can wait in memory for a download, and one press of Action
-covers several clips. Points marked *default* wait for the owner's decision.
-Asked for in discussion #3.
+Status: proposed (2026-12-19), revised after a product review the same day,
+accepted (2026-12-19), not built yet. Builds on ADR 0013 (wake words), ADR 0029
+(the dashboard password and the confirmation at the device) and ADR 0030
+(recording the microphones). Amends ADR 0030: audio can wait in memory for a
+download, and one press of Action covers several clips. Asked for in
+discussion #3.
 
 ## Context
 
@@ -67,8 +67,8 @@ Asked for in discussion #3.
   - what **Recent wakes** leaves out too: a detection while muted, in a call,
     while a voice is enrolled, or with the wake word off;
   - a near miss (below).
-- **A clip is 4 seconds** *(default)*: 3.04 s up to the moment the detector
-  decided, and 1 s after it.
+- **A clip is 4 seconds**: 3.04 s up to the moment the detector decided, and 1
+  s after it.
   - The 3.04 s are 38 of the detector's blocks. They cover everything the
     model heard, with a margin, and a replay cuts the audio into the same
     blocks as the satellite did.
@@ -81,15 +81,15 @@ Asked for in discussion #3.
   into an earlier request. Such a clip is shorter.
 - **A clip without its last second is dropped,** such as when someone mutes
   within it.
-- **At most 20 clips** *(default)*. The oldest goes first. A clip is 129 KB,
-  so 20 take 2.6 MB and fit in one Connect message. At the rate in discussion
-  #3, that is two to three days of wakes, about half of them false.
+- **At most 20 clips.** The oldest goes first. A clip is 129 KB, so 20 take
+  2.6 MB and fit in one Connect message. At the rate in discussion #3, that is
+  two to three days of wakes, about half of them false.
 
 ### How long
 
-- **On for 7 days** *(default)*, then it turns itself off. Starting it again
-  while it runs sets a new 7 days. Nobody keeps audio for months because they
-  forgot a switch.
+- **On for 7 days**, then it turns itself off. Starting it again while it runs
+  sets a new 7 days. Nobody keeps audio for months because they forgot a
+  switch.
 - **Off means that nothing is held.** Turning it off deletes every clip at
   once, and so does the end of the 7 days. The dashboard asks first when
   someone turns it off with clips kept, and says when they will be deleted.
@@ -105,11 +105,10 @@ Asked for in discussion #3.
   be trusted before.
 - **When the sessions end, it turns off:** a new password, removing it, a
   reset by a press, or **Sign out everywhere**, as for debugging (ADR 0036).
-- **Mute pauses it** *(default)*. The audio held for the next wake is dropped,
-  and nothing is kept until the microphones are on again. Clips from before
-  stay. This is weaker than in ADR 0030 and ADR 0036, where mute ends what
-  runs: many owners mute every night, and the clips still need a press to
-  leave.
+- **Mute pauses it.** The audio held for the next wake is dropped, and nothing
+  is kept until the microphones are on again. Clips from before stay. This is
+  weaker than in ADR 0030 and ADR 0036, where mute ends what runs: many owners
+  mute every night, and the clips still need a press to leave.
 - **Unplugging the satellite deletes the clips.** A factory reset (ADR 0010,
   ADR 0050) also turns it off.
 
@@ -117,14 +116,14 @@ Asked for in discussion #3.
 
 - **It is off by default and needs a dashboard password.** Without one, the
   page says so and links to setting it.
-- **Turning it on takes a press** *(default)*, and so does extending it. It
-  decides about the audio of the next days, so someone at the satellite agrees
-  before any is kept.
-- **One press lets all the clips go that are kept at that moment**
-  *(default)*. ADR 0030 asks for a press per recording, because that press
-  decides about 30 seconds that nobody has heard yet. This one decides about a
-  fixed set: at most 20 clips, 81 seconds, whose times and words the dashboard
-  lists. A wake after the press isn't in it.
+- **Turning it on takes a press**, and so does extending it. It decides about
+  the audio of the next days, so someone at the satellite agrees before any is
+  kept.
+- **One press lets all the clips go that are kept at that moment.** ADR 0030
+  asks for a press per recording, because that press decides about 30 seconds
+  that nobody has heard yet. This one decides about a fixed set: at most 20
+  clips, 81 seconds, whose times and words the dashboard lists. A wake after
+  the press isn't in it.
 - **Both go through ADR 0029's confirmation,** each with a purpose of its own.
   The grant is bound to the session that asked and is good for 10 seconds, as
   for a recording. The next confirmation can start a minute later.
@@ -248,11 +247,10 @@ Asked for in discussion #3.
   someone at the satellite claims the sound on purpose, as the **+** button
   does in a calibration: "that was me". A record of its own would decide it,
   with a count of how many near misses a day brings.
-- **Marking a clip as a correct or a false wake** *(default)*. To mark it,
-  someone has to listen to it, which takes the download. By then the files are
-  on the computer that trains, and sorting them into two folders is the mark.
-  A mark on the satellite becomes useful once the satellite does something
-  with it.
+- **Marking a clip as a correct or a false wake.** To mark it, someone has to
+  listen to it, which takes the download. By then the files are on the
+  computer that trains, and sorting them into two folders is the mark. A mark
+  on the satellite becomes useful once the satellite does something with it.
 - **Playing a clip in the dashboard.** It would need the same press.
 - **More clips.** 60 would take 7.8 MB and cover a week at the rate in
   discussion #3, so one press a week would be enough. They need a stream
