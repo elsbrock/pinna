@@ -68,8 +68,8 @@ discussion #3.
   - a wake that another member answers;
   - what **Recent wakes** leaves out too: a detection while muted, in a call,
     while a voice is enrolled, or with the wake word off;
-  - a wake while the ring shows something else, or nothing: a confirmation
-    that waits, the test pattern, or a brightness of 0;
+  - a wake while the ring shows something else: a confirmation that waits, or
+    the test pattern. An owner can't turn the ring dark (ADR 0007);
   - a near miss (below).
 - **A clip is 4 seconds**: 3.04 s up to the moment the detector decided, and 1
   s after it.
@@ -200,7 +200,6 @@ discussion #3.
 | No password | The switch is disabled, with the reason and a link. The calls fail with `failed_precondition`. |
 | On, no wake yet | "Nothing kept yet." **Download** is disabled. |
 | Muted | "The microphones are off, so no new wakes are kept." Clips from before can be downloaded: the press works while muted (ADR 0029). |
-| The ring's brightness is 0 | "The ring's brightness is 0, so no new wakes are kept." Nobody could see that the satellite listened. |
 | Clock not synchronized after a restart | "Waiting for the time. Nothing is kept until then." |
 | Two dashboards | Both show the satellite's state. One confirmation waits at a time (ADR 0029). A grant works only in the browser that asked. |
 | A wake during a download | It gets its clip, and isn't in that download. If it pushes out the oldest clip between the press and the call, the download has the rest. |

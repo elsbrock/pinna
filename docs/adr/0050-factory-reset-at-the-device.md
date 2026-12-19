@@ -85,8 +85,8 @@ dashboard password). Asked for in discussion #12.
   - On release, the ring goes dark and the satellite restarts. The boot
     stages (ADR 0012) follow, then the setup hotspot's arc (ADR 0028).
   - On a cancel, the ring returns to what it showed.
-  - The arc keeps a floor of brightness, so a ring set to brightness 0 still
-    shows it.
+  - The arc keeps a floor of brightness, so a ring at its lowest brightness
+    still shows it.
   - White is the colour of the setup arc and the confirmation (ADR 0028,
     ADR 0029), and Home Assistant's light can be steady white too. The fill
     tells them apart: none of them fills, and the steady white follows the

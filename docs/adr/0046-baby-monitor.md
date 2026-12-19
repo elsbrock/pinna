@@ -158,8 +158,8 @@ proposed, not built), which this record now owns.
 - **The listener** shows the same pilot while it plays a room, and while
   the link is lost, Error's three red flashes, repeated every 4 s, so the
   ring doesn't light the room in between.
-- **These patterns keep a floor of brightness**, so a ring brightness of 0
-  can't hide that a room is heard.
+- **These patterns keep a floor of brightness**, so the lowest ring
+  brightness can't hide that a room is heard.
 - **The look is settled by eye on the device, in the dark.** A nursery is
   dark, and the ring shouldn't light it. `pinna-hal`'s `anim.rs` and
   `design/ring.ts` change together.

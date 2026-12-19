@@ -3,7 +3,8 @@
 Status: accepted (2026-11-16; proposed 2026-11-15), amended 2026-11-16:
 `pinnad.toml` is for developers only, and owners need neither a file nor SSH.
 Amended 2026-11-16: every entity is on the dashboard too, unless only Home
-Assistant uses it. Builds on ADR 0005.
+Assistant uses it. Amended 2026-12-19: the ring's brightness starts at 10, not
+at 0. Builds on ADR 0005.
 
 ## Context
 
@@ -28,6 +29,10 @@ Assistant uses it. Builds on ADR 0005.
 - **Typed fields, not key/value.**
   - Each setting is an optional field on `UpdateSettingsRequest` and a field on `Settings`, documented with its range.
   - pinnad checks the value and rejects a bad one with `InvalidArgument` and a sentence the dashboard can show.
+- **The ring's brightness goes from 10 to 100** (2026-12-19). goals.md: the ring shows whenever the satellite listens. At 0, it listened with a dark ring.
+  - The dashboard, the API and the entity have the same range. A lower value that an older image saved reads as 10.
+  - 10 is a guess, to be settled by eye, in the dark and in daylight. After the driver's gamma, Listening peaks at 3 of 255 there, and at 1 in the dimmest moment of its pulse. At 20, the floor of the baby monitor (ADR 0046), it would peak at 11, at 1 at 1.
+  - An automation that sets 0 at night fails, because Home Assistant refuses a value below an entity's minimum. An idle ring is dark at any brightness.
 - **Every setting is also a Home Assistant entity**, through the same code path, unless Home Assistant has its own way to do the same thing.
   - Proposed in ADR 0017: the standalone settings are on the dashboard only ([ADR 0017](0017-standalone-mode.md)).
 - **Every entity is also on the dashboard**, through the same code path, unless only Home Assistant uses it. Home Assistant may be absent: before the satellite is added, while it is down, or in a later standalone mode. Only Home Assistant uses:
