@@ -1,9 +1,11 @@
 # ADR 0051: The satellite can keep the audio of its last wakes for a download
 
 Status: proposed (2026-12-19), revised after a product review the same day,
-accepted (2026-12-19), not built yet. Builds on ADR 0013 (wake words), ADR 0029
-(the dashboard password and the confirmation at the device) and ADR 0030
-(recording the microphones). Amends ADR 0030: audio can wait in memory for a
+accepted and built (2026-12-19). Tested with unit tests, `just e2e`, the ESPHome
+conformance suite and the dashboard against its mock; not yet on a device, so
+the checks on an Echo Dot (2nd gen) below are open. Builds on ADR 0013 (wake
+words), ADR 0029 (the dashboard password and the confirmation at the device)
+and ADR 0030 (recording the microphones). Amends ADR 0030: audio can wait in memory for a
 download, and one press of Action covers several clips. Asked for in
 discussion #3.
 
@@ -66,6 +68,8 @@ discussion #3.
   - a wake that another member answers;
   - what **Recent wakes** leaves out too: a detection while muted, in a call,
     while a voice is enrolled, or with the wake word off;
+  - a wake while the ring shows something else, or nothing: a confirmation
+    that waits, the test pattern, or a brightness of 0;
   - a near miss (below).
 - **A clip is 4 seconds**: 3.04 s up to the moment the detector decided, and 1
   s after it.
@@ -78,9 +82,10 @@ discussion #3.
 - **It is what the model hears:** 16 kHz, 16-bit, mono, after the echo
   canceller and pinnad's gain. The part before the decision holds only frames
   that the detector got since it last started afresh, so it doesn't reach back
-  into an earlier request. Such a clip is shorter.
+  into an earlier request. It holds nothing of a call, an enrollment or a mute
+  before it either. Such a clip is shorter.
 - **A clip without its last second is dropped,** such as when someone mutes
-  within it.
+  within it, or the capture restarts.
 - **At most 20 clips.** The oldest goes first. A clip is 129 KB, so 20 take
   2.6 MB and fit in one Connect message. At the rate in discussion #3, that is
   two to three days of wakes, about half of them false.
@@ -102,9 +107,11 @@ discussion #3.
 - **The end time is a setting,** so a restart doesn't turn it off: a beta that
   installs at night would otherwise end the collecting. After a restart,
   nothing is kept until the clock is synchronized, because the end time can't
-  be trusted before.
+  be trusted before. Until then, turning it on or extending it is refused,
+  before anyone is asked for a press.
 - **When the sessions end, it turns off:** a new password, removing it, a
   reset by a press, or **Sign out everywhere**, as for debugging (ADR 0036).
+  The dashboard says so before it does any of these.
 - **Mute pauses it.** The audio held for the next wake is dropped, and nothing
   is kept until the microphones are on again. Clips from before stay. This is
   weaker than in ADR 0030 and ADR 0036, where mute ends what runs: many owners
@@ -192,7 +199,8 @@ discussion #3.
 | Off | Nothing is held or kept. The page shows the switch and what it does. |
 | No password | The switch is disabled, with the reason and a link. The calls fail with `failed_precondition`. |
 | On, no wake yet | "Nothing kept yet." **Download** is disabled. |
-| Muted | "The microphones are off, so nothing is kept." Clips from before can be downloaded: the press works while muted (ADR 0029). |
+| Muted | "The microphones are off, so no new wakes are kept." Clips from before can be downloaded: the press works while muted (ADR 0029). |
+| The ring's brightness is 0 | "The ring's brightness is 0, so no new wakes are kept." Nobody could see that the satellite listened. |
 | Clock not synchronized after a restart | "Waiting for the time. Nothing is kept until then." |
 | Two dashboards | Both show the satellite's state. One confirmation waits at a time (ADR 0029). A grant works only in the browser that asked. |
 | A wake during a download | It gets its clip, and isn't in that download. If it pushes out the oldest clip between the press and the call, the download has the rest. |
@@ -226,15 +234,17 @@ discussion #3.
   keep this.
 - The audio crosses the network unencrypted, as a recording does (ADR 0029),
   unless a reverse proxy adds TLS.
-- pinnad's memory grows by at most about 2.7 MB, and by as much again during a
-  download.
+- pinnad's memory grows by at most about 2.7 MB. During a download it needs
+  roughly 6 MB more for a moment: a copy of the clips, and the same in base64,
+  because the dashboard speaks Connect's JSON. Both are estimates.
 - These pages change with the code: wake words, the dashboard, entities and
   troubleshooting. The goals page doesn't change.
 - **Checked before release:**
   - in `just e2e`: a downloaded clip of a wake with nothing playing, run
     through the detector from a fresh start, wakes it again with about the
     same score. With something playing, the detector asks for less (ADR 0033),
-    so such a clip may not;
+    so such a clip may not. Done on 2026-12-19 with the test recording: 0.9962
+    live, 0.9956 replayed;
   - on an Echo Dot (2nd gen): the same, pinnad's memory with 20 clips and
     during a download, and whether the word ends before the decision, so that
     the `train` files hold all of it.
