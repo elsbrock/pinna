@@ -247,7 +247,7 @@ Pinna advertises `_esphomelib._tcp` via mDNS.
   config entry once so Home Assistant rebuilds the platforms from Pinna's
   device info.
 
-Say "Alexa…".
+Say "Okay Nabu…".
 
 Without a key in the image, the API is plaintext until Home Assistant sets
 one when you add the device (ADR 0018). To set one by hand instead, put a

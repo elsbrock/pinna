@@ -56,7 +56,7 @@ phase:      idle
 muted:      no
 volume:     40%
 home assistant: connected, voice subscribed
-wake word:  "Alexa" (armed)
+wake word:  "Okay Nabu" (armed)
 audio:      echodot-pipewire
 leds:       is31
 timers:

@@ -160,14 +160,18 @@ device is in standalone mode, and saved in `/var/lib/pinna/settings.toml`. A `[w
 ready-made ones is offered too, if you put its model into the `models` folder
 yourself.
 
+Up to 0.10.0-beta.5 the default was Alexa. A satellite that was already in use
+keeps Alexa until someone chooses a word, unless its own
+`/var/lib/pinna/pinnad.toml` names one.
+
 | Setting | Default | Description |
 | --- | --- | --- |
 | `enabled` | `true` | Whether Pinna listens for the wake word |
 | `models` | `"/usr/share/pinna/models/openwakeword-0.5.1"` | The folder with the wake word models |
 | `speaker_model` | `"/usr/share/pinna/models/speaker/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced-f16.onnx"` | The model that tells people apart by voice. Pinna loads it only once someone is enrolled |
-| `keyword` | `"alexa_v0.1.onnx"` | The model file of the first-boot wake word |
-| `id` | `"alexa_v0.1"` | The first-boot wake word's ID, as Home Assistant sees it |
-| `phrase` | `"Alexa"` | The first-boot wake word as Home Assistant shows it |
+| `keyword` | `"okay_nabu.tflite"` | The model file of the first-boot wake word |
+| `id` | `"okay_nabu"` | The first-boot wake word's ID, as Home Assistant sees it |
+| `phrase` | `"Okay Nabu"` | The first-boot wake word as Home Assistant shows it |
 | `threshold` | `0.55` | How sure the model must be, on the first boot. After that, the **Wake word sensitivity** entity in Home Assistant sets it |
 
 ### `[esphome]`
@@ -240,7 +244,8 @@ already holds the port, and can shorten the wait.
 
 These values come from the [dashboard](/docs/dashboard/) or Home Assistant
 once someone sets them there. After that, changing them in `pinnad.toml` has
-no effect:
+no effect. A new satellite saves the volume, the wake word sensitivity and the
+wake word at its first start, so for these three that is from then on:
 
 - The name (`[device] friendly_name`)
 - The hostname (`[device] name`)
@@ -252,9 +257,10 @@ no effect:
   Home Assistant isn't connected or the device is in standalone mode)
 
 To start over with the values from `pinnad.toml`, delete
-`/var/lib/pinna/settings.toml` and restart Pinna. This also resets the other
-values you set in Home Assistant, and switches the device back to Home
-Assistant mode. Standalone mode's files stay.
+`/var/lib/pinna/settings.toml` and `/var/lib/pinna/update-check`, and restart
+Pinna. If you keep `update-check`, the satellite listens for Alexa. This also
+resets the other values you set in Home Assistant, and switches the device
+back to Home Assistant mode. Standalone mode's files stay.
 
 ## A fixed encryption key
 

@@ -16,8 +16,8 @@ word detection runs on the device, and Pinna doesn't use Amazon's services.
 
 ## How it works
 
-1. Pinna listens for a wake word on the device: Alexa, unless you choose
-   others. Until it hears one, no audio leaves the device.
+1. Pinna listens for a wake word on the device: Okay Nabu on a new satellite,
+   or the ones you choose. Until it hears one, no audio leaves the device.
 2. It sends your request to the assistant you chose, which turns the speech
    into text, handles the request and creates the spoken reply.
 3. The device plays the reply. The light ring shows each step.

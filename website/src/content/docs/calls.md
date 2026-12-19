@@ -68,7 +68,7 @@ The callee rings with two pulses, then a rest, as a phone rings. It says who
 is calling and how to answer:
 
 - For a call to that satellite alone: "Call from Kitchen. Press Action or say
-  Alexa to answer." The wake word is the one that is active on that satellite.
+  Okay Nabu to answer." The wake word is the one that is active on that satellite.
 - For a call to everyone: "Call from Kitchen. Press Action to answer." The
   wake word doesn't answer a ring to everyone, because the same word, said
   near a satellite that rings for someone else, would answer that ring too.

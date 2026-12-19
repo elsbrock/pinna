@@ -95,7 +95,8 @@ already has a key keeps it when you set a password, and needs no window.
 
 1. Open the device page in **Settings > Devices & services > ESPHome**.
 2. Under **Configuration**, select the **Assistant** that the device uses.
-3. Say "Alexa" and ask something, for example "What time is it?"
+3. Say the wake word, "Okay Nabu" on a new satellite, and ask something, for
+   example "What time is it?"
 
 The light ring turns blue while the device listens, violet while Home
 Assistant works on the request, and cyan while the reply plays. See
@@ -127,8 +128,8 @@ that nobody said. It is a preview in Home Assistant and may change.
 2. On the device page, set **Wake word**, and **Wake word 2** if you use it,
    to Okay Nabu, Hey Jarvis or Hey Mycroft: see
    [Choose the wake words](#choose-the-wake-words). Home Assistant checks
-   only these three. While any other word is active, it checks none, and a
-   new satellite listens for Alexa.
+   only these three. While any other word is active, it checks none. A new
+   satellite listens for Okay Nabu.
 3. To confirm that the check is on, open **System > Logs** on the
    [dashboard](/docs/dashboard/) and search for `checks the wake word`. When
    Home Assistant connects, the satellite logs

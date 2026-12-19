@@ -154,7 +154,7 @@ Create new automation**, open the menu, select **Edit in YAML**, and paste it.
        entity_id: switch.echo_dot_notification
    ```
 
-3. Add an automation that answers "Alexa, what are my notifications?" and
+3. Add an automation that answers "Okay Nabu, what are my notifications?" and
    clears them:
 
    ```yaml

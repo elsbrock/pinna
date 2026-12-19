@@ -281,7 +281,7 @@ Then:
    there.
 2. On the Overview, under **Virtual Echo Dot**, select **Connect** and allow
    the browser to use the microphone.
-3. Say "Alexa, what time is it?" The ring on the Overview is the satellite's
+3. Say "Okay Nabu, what time is it?" The ring on the Overview is the satellite's
    own: it shows what `pinnad` lights.
 
 Hold the round buttons the way you would on the Dot: a short press, a long
@@ -290,7 +290,8 @@ microphones off and on, like the Dot's.
 
 **Audio file as the microphone** (**Choose…**, once connected) plays a
 recording into the satellite instead of your voice. That gives the same input every time, for example
-`crates/pinna-wakeword/tests/fixtures/alexa-twice.wav`.
+`crates/pinna-wakeword/tests/fixtures/alexa-twice.wav`. That recording says
+"Alexa", so choose Alexa as a wake word first.
 
 The virtual machine keeps its disk in `build/dev-vm/`, so Home Assistant
 keeps knowing it after a restart. Each start installs the newest

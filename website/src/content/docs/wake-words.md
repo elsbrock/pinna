@@ -5,8 +5,13 @@ description: Choose the wake words the satellite listens for, add your own, and 
 
 The satellite listens for at most two wake words at once. Until it hears one,
 no audio leaves the device. A standard image has five: Alexa, Hey Jarvis, Hey
-Mycroft, Hey Rhasspy and Okay Nabu. A new satellite listens for Alexa. You
-can [add your own](#add-your-own-wake-word).
+Mycroft, Hey Rhasspy and Okay Nabu. You can
+[add your own](#add-your-own-wake-word).
+
+A new satellite listens for Okay Nabu. If you set yours up with 0.10.0-beta.5
+or an earlier version and never chose a wake word, it keeps listening for
+Alexa until you choose one. Consider another word: in a test with TV audio,
+Alexa woke by mistake far more often than Hey Jarvis or Hey Mycroft.
 
 ## Choose the wake words
 
