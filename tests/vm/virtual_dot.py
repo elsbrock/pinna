@@ -106,6 +106,9 @@ async def main():
         api_audio += len(data)
 
     unsub = ha.subscribe_voice_assistant(handle_start=handle_start, handle_stop=handle_stop, handle_audio=handle_audio)
+    if WAKE_WORD:
+        # The recording says "Alexa"; a new satellite listens for Okay Nabu.
+        await ha.set_voice_assistant_configuration(["alexa_v0.1"])
 
     def end_run(tts_url: str | None = None):
         ha.send_voice_assistant_event(E.VOICE_ASSISTANT_RUN_START, {})

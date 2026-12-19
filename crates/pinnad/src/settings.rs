@@ -310,7 +310,8 @@ pub struct Settings {
     /// update, a crash or a power cut doesn't lose it before anyone saw it.
     pub notification: bool,
     /// The active wake words' ids, at most two (ADR 0013). `None` until they
-    /// are first chosen: then `[wake] id` from pinnad.toml listens.
+    /// are first chosen: then [`wakewords::first_word`](crate::wakewords::first_word)
+    /// says which one listens.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wake_words: Option<Vec<String>>,
     /// The name Home Assistant shows (ADR 0007). `None`: pinnad.toml's, else
@@ -910,7 +911,7 @@ mod tests {
         assert_eq!(s.wake_sound_tone(), WakeSoundTone::Soft);
         assert_eq!(s.timer_alarm_sound(), TimerAlarmSound::Beeps);
         assert_eq!(s.audio_output(), AudioOutputChoice::Automatic);
-        // Never chosen: the key is left out, so the pinnad.toml word applies.
+        // Never chosen: the key is left out, so `wakewords::first_word` applies.
         store.save(&s);
         assert!(
             !std::fs::read_to_string(&path)

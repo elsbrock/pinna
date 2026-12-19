@@ -10,7 +10,7 @@
   const live = $derived(device.link === "live");
   // The words are chosen now; the example addresses the first of them.
   const phrase = $derived(
-    s?.wakeWord?.available.find((w) => w.id === s?.settings?.wakeWords[0])?.phrase ?? "Alexa",
+    s?.wakeWord?.available.find((w) => w.id === s?.settings?.wakeWords[0])?.phrase ?? "Okay Nabu",
   );
 </script>
 

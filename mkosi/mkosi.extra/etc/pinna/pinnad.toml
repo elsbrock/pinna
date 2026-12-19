@@ -22,9 +22,9 @@ stream_socket = "/run/pinna/stream.sock"
 [wake]
 enabled = true
 models = "/usr/share/pinna/models/openwakeword-0.5.1"
-keyword = "alexa_v0.1.onnx"
-id = "alexa_v0.1"
-phrase = "Alexa"
+keyword = "okay_nabu.tflite"
+id = "okay_nabu"
+phrase = "Okay Nabu"
 threshold = 0.55
 
 [esphome]

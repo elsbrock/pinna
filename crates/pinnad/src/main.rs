@@ -736,7 +736,8 @@ async fn main() -> Result<()> {
         wake_sensitivity: settings::sensitivity_for_threshold(cfg.wake.threshold),
         ..Default::default()
     };
-    let (_, initial, _) = store::Store::load(&cli.settings, settings::FILE_MODE, defaults);
+    let in_use = wakewords::in_use(&cli.settings);
+    let (store, mut initial, _) = store::Store::load(&cli.settings, settings::FILE_MODE, defaults);
 
     // The time zone (ADR 0007): UTC until one is chosen.
     let zone = initial.time_zone.as_deref().unwrap_or("UTC");
@@ -863,12 +864,14 @@ async fn main() -> Result<()> {
     // Wake words (ADR 0013): those installed, and the ones chosen last.
     let wake_dir = cli.settings.with_file_name("wakewords");
     let mut catalogue = Catalogue::open(&cfg.wake, &wake_dir);
-    let mut active_wake = catalogue.sanitize(
-        initial
-            .wake_words
-            .as_deref()
-            .unwrap_or(std::slice::from_ref(&cfg.wake.id)),
-    );
+    let first_word = vec![wakewords::first_word(&cfg.wake, in_use)];
+    if initial.wake_words.is_none() && !in_use {
+        // Saved now: at the next start the satellite is in use, and without a
+        // saved word that means the former default.
+        initial.wake_words = Some(first_word.clone());
+        store.save(&initial);
+    }
+    let mut active_wake = catalogue.sanitize(initial.wake_words.as_deref().unwrap_or(&first_word));
     // The classifiers load before Home Assistant is told the words on offer,
     // so that a word that fails isn't offered. A custom word that crashes
     // pinnad here is failed at the next start (the loading mark), never

@@ -33,6 +33,28 @@ const BUILT_IN: &[(&str, &str, &str)] = &[
     ("okay_nabu", "Okay Nabu", "okay_nabu.tflite"),
 ];
 
+/// The word that listened before Okay Nabu became the default (2026-12-19).
+const FORMER_DEFAULT: &str = "alexa_v0.1";
+
+/// Whether the satellite behind `settings_file` was in use before this start.
+/// pinnad writes `update-check` once the clock is set, also for an owner who
+/// never changed a setting. A factory reset clears both.
+pub fn in_use(settings_file: &Path) -> bool {
+    settings_file.exists() || settings_file.with_file_name("update-check").exists()
+}
+
+/// The id of the word that listens while none is saved (ADR 0013): the
+/// `[wake]` one. A satellite already `in_use` that only has the image's default
+/// there keeps the former one, or an update would stop it answering to the
+/// word its owner says.
+pub fn first_word(cfg: &config::Wake, in_use: bool) -> String {
+    if in_use && !cfg.set_locally && cfg.id == config::Wake::default().id {
+        FORMER_DEFAULT.into()
+    } else {
+        cfg.id.clone()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Word {
     pub id: String,
@@ -472,6 +494,50 @@ mod tests {
     }
 
     #[test]
+    fn a_new_satellite_starts_with_okay_nabu_and_one_in_use_keeps_alexa() {
+        let dir = models(&[]);
+        let settings = dir.join("settings.toml");
+        let cfg = wake(dir.clone());
+        assert!(!in_use(&settings));
+        assert_eq!(first_word(&cfg, false), "okay_nabu");
+
+        // Either file says that the satellite ran before.
+        std::fs::write(dir.join("update-check"), "61\n").unwrap();
+        assert!(in_use(&settings));
+        std::fs::remove_file(dir.join("update-check")).unwrap();
+        std::fs::write(&settings, "volume = 40\n").unwrap();
+        assert!(in_use(&settings));
+        assert_eq!(first_word(&cfg, true), "alexa_v0.1");
+
+        // A word set in pinnad.toml listens on both, also when it is the default.
+        let own = config::Wake {
+            set_locally: true,
+            ..cfg.clone()
+        };
+        assert_eq!(first_word(&own, true), "okay_nabu");
+        let cfg = config::Wake {
+            id: "hey_jarvis_v0.1".into(),
+            ..cfg
+        };
+        assert_eq!(first_word(&cfg, false), "hey_jarvis_v0.1");
+        assert_eq!(first_word(&cfg, true), "hey_jarvis_v0.1");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_image_and_the_code_agree_on_the_first_word() {
+        let image = include_str!("../../../mkosi/mkosi.extra/etc/pinna/pinnad.toml");
+        let image: crate::config::Config = toml::from_str(image).unwrap();
+        let code = config::Wake::default();
+        assert_eq!(
+            (&image.wake.id, &image.wake.phrase, &image.wake.keyword),
+            (&code.id, &code.phrase, &code.keyword)
+        );
+        assert!(BUILT_IN.contains(&(&code.id, &code.phrase, &code.keyword)));
+        assert!(BUILT_IN.iter().any(|(id, ..)| *id == FORMER_DEFAULT));
+    }
+
+    #[test]
     fn adds_a_configured_word_that_is_not_built_in() {
         let dir = models(&["alexa_v0.1.onnx", "computer.onnx"]);
         let cfg = config::Wake {
@@ -485,6 +551,7 @@ mod tests {
         assert_eq!(c.phrase("computer"), "Computer");
         // A configured built-in keeps its own phrase and isn't offered twice.
         let cfg = config::Wake {
+            id: "alexa_v0.1".into(),
             phrase: "Hey Alexa".into(),
             ..wake(dir.clone())
         };

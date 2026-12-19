@@ -2,7 +2,7 @@
 
 direct (pinnad drives the microphone directly): the device plays a clip that
 says "Alexa, what time is it" through its own speaker and must detect the wake
-word on its own microphone.
+word on its own microphone. Alexa must be one of its wake words.
 
 aec (the device's PipeWire microphone graph with echo cancellation; run it in
 a quiet room — sound the device did not play cannot be cancelled): the device

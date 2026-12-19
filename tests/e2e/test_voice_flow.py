@@ -60,12 +60,16 @@ def pinnad():
     yield from start_pinnad()
 
 
+# The word the fixture says; a new satellite listens for Okay Nabu.
+ALEXA = 'keyword = "alexa_v0.1.onnx"\nid = "alexa_v0.1"\nphrase = "Alexa"'
+
+
 def start_pinnad(
-    settings: str | None = None, extra: str = "", fixture: Path = FIXTURE, before_start=None
+    settings: str | None = None, extra: str = "", fixture: Path = FIXTURE, before_start=None, wake_word: str = ALEXA
 ):
     """Run pinnad on `fixture`; `settings` seeds its settings.toml, `extra`
     adds to its pinnad.toml, and `before_start` gets the settings file's path
-    to put more files beside it."""
+    to put more files beside it. An empty `wake_word` leaves the default."""
     if not MODELS.exists():
         pytest.skip("wake word models missing (just models)")
     port = free_port()
@@ -85,6 +89,7 @@ friendly_name = "E2E"
 backend = "wav:{fixture}"
 [wake]
 models = "{MODELS}"
+{wake_word}
 [esphome]
 port = {port}
 mdns = false
@@ -714,6 +719,32 @@ async def choose_words(port: int, settings_file: Path):
 
     unsub()
     await client.disconnect()
+
+
+async def active_words(port: int) -> list[str]:
+    client = APIClient("127.0.0.1", port, None)
+    for _ in range(50):
+        try:
+            await client.connect(login=True)
+            break
+        except Exception:
+            await asyncio.sleep(0.1)
+    config = await client.get_voice_assistant_configuration(5)
+    await client.disconnect()
+    return list(config.active_wake_words)
+
+
+@pytest.mark.parametrize(
+    ("settings", "word"), [(None, "okay_nabu"), ("volume = 40\n", "alexa_v0.1")], ids=["new", "in use"]
+)
+def test_the_first_wake_word_stays_after_a_restart(settings, word):
+    """A new satellite listens for Okay Nabu, one that was in use without a
+    chosen word keeps Alexa, and neither changes at the next start."""
+    for _ in range(2):
+        for port, proc, settings_file in start_pinnad(settings, wake_word=""):
+            assert asyncio.run(active_words(port)) == [word]
+            assert proc.poll() is None, "pinnad exited"
+            settings = settings_file.read_text()
 
 
 def test_home_assistant_chooses_wake_words(pinnad_jarvis):

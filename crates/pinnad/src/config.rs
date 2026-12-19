@@ -70,14 +70,19 @@ pub struct Wake {
     /// The speaker model that tells people apart by voice (ADR 0038). It
     /// loads only once someone is enrolled.
     pub speaker_model: PathBuf,
-    /// The word that listens until the active words are first chosen (from
-    /// Home Assistant or the dashboard): its classifier file in `models`...
+    /// The word that listens on a new satellite, until the active words are
+    /// first chosen from Home Assistant or the dashboard
+    /// ([`wakewords::first_word`](crate::wakewords::first_word)): its
+    /// classifier file in `models`...
     pub keyword: String,
     /// ...its id, as Home Assistant knows it...
     pub id: String,
     /// ...and its phrase. A built-in word keeps its own phrase.
     pub phrase: String,
     pub threshold: f32,
+    /// The satellite's own pinnad.toml names the word, not only the image's.
+    #[serde(skip)]
+    pub set_locally: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -230,10 +235,11 @@ impl Default for Wake {
             enabled: true,
             models: "/usr/share/pinna/models/openwakeword-0.5.1".into(),
             speaker_model: "/usr/share/pinna/models/speaker/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced-f16.onnx".into(),
-            keyword: "alexa_v0.1.onnx".into(),
-            id: "alexa_v0.1".into(),
-            phrase: "Alexa".into(),
+            keyword: "okay_nabu.tflite".into(),
+            id: "okay_nabu".into(),
+            phrase: "Okay Nabu".into(),
             threshold: 0.55,
+            set_locally: false,
         }
     }
 }
@@ -319,14 +325,18 @@ impl Config {
                 None => tracing::warn!("{} not found, using defaults", path.display()),
             }
         }
+        let mut wake_set_locally = false;
         if let Some(over) = read_table(local)? {
             tracing::info!("local configuration: {}", local.display());
+            wake_set_locally = over.get("wake").is_some_and(|w| w.get("id").is_some());
             merge(&mut table, over);
         }
         let files: Vec<_> = image.iter().map(|p| p.display().to_string()).collect();
-        toml::Value::Table(table)
+        let mut config: Self = toml::Value::Table(table)
             .try_into()
-            .with_context(|| format!("{} + {}", files.join(" + "), local.display()))
+            .with_context(|| format!("{} + {}", files.join(" + "), local.display()))?;
+        config.wake.set_locally = wake_set_locally;
+        Ok(config)
     }
 }
 
@@ -417,6 +427,14 @@ mod tests {
             (Some("VM"), "echodot2")
         );
         assert!(c.dev.virtual_device);
+        // Only the local file's word counts as the satellite's own.
+        std::fs::write(&image, "[wake]\nid = \"okay_nabu\"\n").unwrap();
+        std::fs::write(&local, "[wake]\nthreshold = 0.6\n").unwrap();
+        let c = Config::load_layered(std::slice::from_ref(&image), &local).unwrap();
+        assert!(!c.wake.set_locally);
+        std::fs::write(&local, "[wake]\nid = \"okay_nabu\"\n").unwrap();
+        let c = Config::load_layered(std::slice::from_ref(&image), &local).unwrap();
+        assert!(c.wake.set_locally);
         std::fs::write(&local, "[device]\nnmae = 1\n").unwrap();
         assert!(Config::load_layered(std::slice::from_ref(&image), &local).is_err());
         std::fs::remove_dir_all(&dir).unwrap();

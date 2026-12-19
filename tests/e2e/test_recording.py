@@ -73,6 +73,9 @@ friendly_name = "E2E"
 backend = "wav:{FIXTURE}"
 [wake]
 models = "{MODELS}"
+keyword = "alexa_v0.1.onnx"
+id = "alexa_v0.1"
+phrase = "Alexa"
 [esphome]
 port = {esphome}
 mdns = false
