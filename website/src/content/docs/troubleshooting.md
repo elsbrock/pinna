@@ -257,6 +257,9 @@ words** shows why under **Add**, and the satellite keeps nothing:
    is Okay Nabu, Hey Jarvis or Hey Mycroft, let Home Assistant
    [check the wake word](/docs/home-assistant/#let-home-assistant-check-the-wake-word)
    a second time.
+5. If you trained the wake word yourself, collect the sounds that wake it and
+   train it again with them: see
+   [Keep the audio of wakes](/docs/wake-words/#keep-the-audio-of-wakes).
 
 ## Home Assistant doesn't understand any request
 

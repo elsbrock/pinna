@@ -154,9 +154,11 @@ An entry without a button says why:
   you, move the device away from the TV or the radio, or turn off the wake word
   while it plays.
 
-The list holds scores and wake word names, not what was said. It records only while the
-device listens for the wake word. It starts again when `pinnad` or the device
-restarts.
+The list holds scores and wake word names, not what was said. The satellite
+keeps audio only if you turn that on: see
+[Keep the audio of wakes](#keep-the-audio-of-wakes). The list records only
+while the device listens for the wake word. It starts again when `pinnad` or
+the device restarts.
 
 ### Calibrate at the device
 
@@ -187,6 +189,103 @@ started. Home Assistant has the same switch, **Wake word calibration**.
 Calibration won't start while the microphones or the wake word are off, or
 while a request or a timer alarm is active. It also works before Home
 Assistant connects, because a calibration wake starts no request.
+
+## Keep the audio of wakes
+
+If a wake word you trained yourself also wakes on other sounds, you can train
+it again with those sounds. **Keep the audio of wakes** collects them, and
+your real wakes, from the satellite's own microphones. It is on the **Wake
+word sensitivity** page, under **Audio of wakes**, and it is off until you
+turn it on.
+
+While it's on, the satellite keeps the last 20 wakes that started a request on
+it: the ring showed Listening for each. A clip has up to 3 seconds that end
+when the satellite woke, with the wake word in them, and 1 second after that.
+The satellite keeps no audio of near misses, of a wake that only stops an
+alarm or counts for a calibration, or of a wake that another satellite of its
+group answers.
+
+- The audio stays in the satellite's memory and is never written to its
+  storage. A restart deletes it, also the restart after an update.
+- After 7 days, the setting turns itself off and deletes the audio. Turning it
+  off yourself deletes the audio at once.
+- The clips leave the satellite only when you download them, with a press of
+  **Action** each time.
+
+A clip can hold what people near the satellite said just before and after the
+wake word. Tell the people who live with you before you turn it on. While it's
+on, **Overview** says so in every browser, and the **Keeping wake audio**
+[sensor](/docs/entities/#sensors) in Home Assistant is on. The ring doesn't
+show it.
+
+### Collect and download the audio
+
+1. Set a [dashboard password](/docs/dashboard/#set-change-and-remove-the-password),
+   if you haven't. If you set it just now, wait a minute before the next step:
+   a new confirmation can start only a minute after the last one.
+2. On the dashboard, open **Voice & sound > Sensitivity**. Under **Audio of
+   wakes**, turn on **Keep the audio of wakes**. For up to 60 seconds, the ring
+   circles in blue, the Listening colour.
+3. While it circles, press **Action** on the satellite. Press it only if you
+   turned the setting on yourself. If nobody presses it in time, nothing
+   changes: select **Try again**.
+4. Use the satellite as usual. The page lists each kept wake with its time and
+   score.
+5. Select **Download**, and press **Action** again while the ring circles. Your
+   browser saves a ZIP file, such as `pinna-6d484b-wakes-2026-12-19-2144.zip`.
+
+A download has the wakes that were kept when you pressed **Action**, and it
+leaves them on the satellite. When 20 are kept, the next wake replaces the
+oldest, so download every few days. A wake has the same file name in every
+download, so you can skip the files you already have.
+
+To go on for longer, select **Start again** next to **Start the 7 days
+again**, and press **Action**. Each clip is still deleted 7 days after its
+wake. After a download, wait a minute first: a new confirmation can start only
+a minute after the last one.
+
+### Train with the audio
+
+The ZIP file has two folders, with the same file names in both:
+
+| Folder | What it holds |
+| --- | --- |
+| `listen` | Each clip whole, up to 4 seconds. Listen to it to tell a real wake from a false one |
+| `train` | The 2 seconds of each clip that end when the satellite woke. They include the wake word. openWakeWord trains on clips of this length |
+
+A file's name holds the satellite, the wake word, the date, the time and the
+score, such as `pinna-6d484b-custom_hey_alisa-2026-12-19-214413-0.87.wav`.
+
+1. Listen to the files in `listen`, and sort the files of the same names in
+   `train` into real wakes and false ones. If the satellite listens for two
+   wake words, use only the files with the name of the word you train.
+2. Give them to openWakeWord's `train.py`. It trains on every WAV file in two
+   folders of the model: put the real wakes in `positive_train`, and the false
+   ones in `negative_train`. The Colab notebook that
+   [Add your own wake word](#add-your-own-wake-word) links to has no step for
+   your own clips, so you have to change it or run `train.py` yourself.
+3. Keep your old model file, in case the new model is worse: the satellite
+   deletes its copy in the next step.
+4. Remove the word on the **Wake words** page,
+   [add the new model](#add-your-own-wake-word) with the same phrase, and
+   choose the word again.
+
+How much this helps a model isn't measured yet.
+
+The files are the audio of your room. Send them privately, and don't attach
+them to a public issue. If you train in Google Colab, you upload them to
+Google: ask the people you can hear in them first.
+
+### What pauses or ends it
+
+- While the microphones are off, or the ring's **Brightness** is 0, the
+  satellite keeps nothing new. What it kept before stays. With the ring dark,
+  nobody could see that the satellite listened.
+- A restart deletes the audio, but the setting stays on until its 7 days end.
+  The satellite keeps new wakes once it has the time from the network. Until
+  then, you can't turn the setting on either.
+- A new dashboard password, removing the password, and **Sign out everywhere**
+  turn the setting off and delete the audio.
 
 ## What's next
 
