@@ -162,9 +162,9 @@ a satellite plays a room, but its restart waits until both have ended; see
 | Listener | One dim blue light at the front | The listener plays a room |
 | Listener | Red, three short flashes every 4 seconds | The link to the room is lost |
 
-These patterns stay visible when **LED brightness** is 0, at a low
-brightness. A request, an alarm and the red of the microphones off show over
-them. See [Light ring](/docs/ring-and-buttons/#light-ring).
+These patterns are never darker than at an **LED brightness** of 20. A
+request, an alarm and the red of the microphones off show over them. See
+[Light ring](/docs/ring-and-buttons/#light-ring).
 
 ## What leaves the room
 

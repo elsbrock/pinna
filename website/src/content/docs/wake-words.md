@@ -278,9 +278,8 @@ Google: ask the people you can hear in them first.
 
 ### What pauses or ends it
 
-- While the microphones are off, or the ring's **Brightness** is 0, the
-  satellite keeps nothing new. What it kept before stays. With the ring dark,
-  nobody could see that the satellite listened.
+- While the microphones are off, the satellite keeps nothing new. What it kept
+  before stays.
 - A restart deletes the audio, but the setting stays on until its 7 days end.
   The satellite keeps new wakes once it has the time from the network. Until
   then, you can't turn the setting on either.

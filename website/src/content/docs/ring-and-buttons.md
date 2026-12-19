@@ -80,7 +80,10 @@ goes off when the device restarts.
 
 **Brightness** on the dashboard, **LED brightness** in Home Assistant, sets
 the brightness of the whole ring, including the states above. The light's own
-brightness works within it.
+brightness works within it. The lowest value is 10, because the ring shows
+when the device listens. While the device is idle, the ring is dark at any
+brightness, unless it has something to show, such as a timer, a notification
+or the light.
 
 ### Notifications
 

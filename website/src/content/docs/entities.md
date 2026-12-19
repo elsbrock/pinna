@@ -35,7 +35,7 @@ keep the name the device had when you added it.
 | Volume | `volume` | Number | 0 to 100, in % | Sets the speaker volume. 0 is silent |
 | Reply volume | `reply_volume` | Number | 0 to 100, in % | Sets the volume of replies and announcements, on the same scale as **Volume** and never louder than it. Until it is set, it follows **Volume**; the dashboard's **Replies follow Volume** switch makes it follow again. See [Volume](/docs/audio/#volume) |
 | Wake word sensitivity | `wake_word_sensitivity` | Number | 0 to 100 | Sets how easily the wake word triggers. Higher values trigger more easily, and more often by mistake. The default is 68. The dashboard's [Wake word page](/docs/wake-words/#tune-the-wake-word) shows which setting catches or ignores each recent wake and near miss |
-| LED brightness | `led_brightness` | Number | 0 to 100, in % | Sets the brightness of the whole ring |
+| LED brightness | `led_brightness` | Number | 10 to 100, in % | Sets the brightness of the whole ring. It can't be off, because the ring shows when the satellite listens |
 | Cancel request | `cancel_request` | Button | | Stops a running request, a reply or an announcement, and silences a timer alarm. With none of them, it stops the music; with Sendspin, the whole group |
 | Turn off baby monitor | `turn_off_baby_monitor` | Button | | Turns off the device's [baby monitor](/docs/baby-monitor/), and every satellite that plays its room stops without an alarm. Nothing in Home Assistant turns it on: only a hold of the Action button at the device does |
 | Stop playing baby monitor | `stop_playing_baby_monitor` | Button | | Stops playing the room that the device plays as a [baby monitor](/docs/baby-monitor/), without an alarm |
