@@ -56,6 +56,9 @@ service DeviceService {
   // Streams the state of the satellite: the current `Status`, then a new one
   // after each change. The uptime and the timers' countdowns going on don't
   // count as a change: each `Status` has them as they are when it is sent.
+  // The embedded `Status.resources` sample is refreshed for each message at most
+  // every 5 seconds. If a read fails, it can be the last sample, up to 30
+  // seconds old. The replies to commands do not carry it.
   rpc WatchStatus(WatchStatusRequest) returns (stream WatchStatusResponse);
   // Streams the ring as the satellite shows it: the current frame first, then
   // the latest one at most 25 times a second while the ring changes.
@@ -646,6 +649,17 @@ message Status {
   // chosen with `Settings.audio_output` (ADR 0004). It is unset on a satellite
   // without a jack.
   AudioOutputStatus audio_output = 40;
+  // The satellite's CPU, load, memory and `/var` user-data resources. It is
+  // set only by GetStatus and WatchStatus; the replies to commands leave it
+  // unset. It is absent when the satellite cannot read any of the values, and
+  // individual fields are absent when their source could not be read.
+  // `sampled_unix_ms` says when the sample was taken. A new read runs at most
+  // every 5 seconds; if a read fails, the satellite can return the last sample
+  // for up to 30 seconds.
+  Resources resources = 41;
+
+  // `/metrics` keeps the node_exporter host metric names and reads the same
+  // `/proc` and `/var` sources; this control-API sample is separate.
 }
 
 // Where the satellite's sound goes now.
@@ -656,6 +670,41 @@ message AudioOutputStatus {
   // A cable is plugged into the jack. It is unset when the satellite can't
   // read the jack, and then Automatic plays on the built-in speaker.
   optional bool cable = 2;
+}
+
+// The satellite's CPU, load, memory and `/var` user-data resources, read from
+// its own /proc and statvfs.
+message Resources {
+  // The share of all CPU cores that was busy since the previous sample, 0 to
+  // 100. 100 means every core was busy. Time spent waiting for storage is not
+  // counted as busy. It can be unset when there is no usable previous sample.
+  optional uint32 cpu_percent = 1;
+  // The satellite's load average over the last minute, as /proc/loadavg
+  // reports it. It is unset when it can't be read. Load counts runnable and
+  // uninterruptible work, so it can be higher than the number of cores.
+  optional float load1 = 2;
+  // The memory the satellite can use, in bytes.
+  optional uint64 memory_total_bytes = 3;
+  // The memory that is free or can be reclaimed at once, in bytes:
+  // MemAvailable in /proc/meminfo. The difference from `memory_total_bytes` is
+  // the used memory.
+  optional uint64 memory_available_bytes = 4;
+  // When the sample was taken, in milliseconds since the Unix epoch. It is
+  // advisory: a satellite's clock can be stale after a reset. The dashboard
+  // uses local receipt time for freshness and this field for ordering.
+  uint64 sampled_unix_ms = 5;
+  // The size of Pinna's writable user-data volume, `/var` on the satellite, in
+  // bytes. The read-only root and the static boot/system volumes are not
+  // included. Unset when the volume cannot be read.
+  optional uint64 userdata_total_bytes = 6;
+  // The space available to non-root users on that volume, in bytes: `f_bavail`
+  // times `f_frsize` from statvfs.
+  optional uint64 userdata_available_bytes = 7;
+  // The space actually used on that volume, in bytes: (`f_blocks` - `f_bfree`)
+  // times `f_frsize`. This does not include the root-reserved blocks; the
+  // reserve is `userdata_total_bytes - userdata_used_bytes -
+  // userdata_available_bytes`.
+  optional uint64 userdata_used_bytes = 8;
 }
 
 // The reminder or alarm that comes due next.

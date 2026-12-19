@@ -16,7 +16,15 @@ import {
 import { frameFromBytes } from "./ledframe.ts";
 import { security } from "./security.svelte.ts";
 import { toasts } from "./toast.svelte.ts";
-import { displayName, LED_TEST_STEP_MS, type Link } from "./view.ts";
+import {
+  applyPing,
+  displayName,
+  LED_TEST_STEP_MS,
+  mergeResources,
+  pingFailureApplies,
+  type ResourcesState,
+  type Link,
+} from "./view.ts";
 
 /** localStorage key for the satellite's name, as the page last saw it. */
 const NAME_KEY = "pinna.name";
@@ -57,6 +65,8 @@ const RING_RETRY_MS = 5_000;
 
 class Device {
   status = $state<Status | null>(null);
+  /** The server's cached CPU/MEM sample, cleared on offline and each new stream. */
+  resourcesState = $state<ResourcesState | null>(null);
   /** When `status` arrived (Date.now()), for ticking uptime and timers. */
   receivedAt = $state(0);
   link = $state<Link>("connecting");
@@ -89,6 +99,10 @@ class Device {
   #version: string | null = null;
   #testTimer: ReturnType<typeof setInterval> | undefined;
   #ringStream: AbortController | null = null;
+  /** Each WatchStatus stream; an old stream's sample must not survive it. */
+  #streamEpoch = 0;
+  /** One sequence for watch messages and ping requests, to order their samples. */
+  #resourcesSeq = 0;
 
   start() {
     setInterval(() => (this.now = Date.now()), 1_000);
@@ -105,7 +119,7 @@ class Device {
     void this.#run();
   }
 
-  #accept(s: Status | undefined) {
+  #accept(s: Status | undefined, source: "watch" | "command" = "watch") {
     if (!s) return;
     this.misdirected = false;
     // A new image after an update: its page may differ from this one.
@@ -129,6 +143,16 @@ class Device {
     this.restarting = false;
     this.resetting = false;
     this.offlineSince = null;
+    this.resourcesState = mergeResources(
+      this.resourcesState,
+      s,
+      this.link,
+      this.#streamEpoch,
+      source,
+      ++this.#resourcesSeq,
+      performance.now(),
+      Date.now(),
+    );
     this.#watchRing();
   }
 
@@ -167,11 +191,16 @@ class Device {
   #offline() {
     if (this.link !== "offline") this.offlineSince = new Date();
     this.link = "offline";
+    this.resourcesState = null;
     this.#stopRing();
   }
 
   async #run() {
     for (let attempt = 0; ; attempt++) {
+      // A new stream starts with no resources sample, so a fast reconnect cannot
+      // show the previous boot's values.
+      this.resourcesState = null;
+      this.#streamEpoch++;
       const stream = (this.#stream = new AbortController());
       try {
         // The current state first, then one message per change.
@@ -199,9 +228,23 @@ class Device {
 
   async #ping() {
     if (this.link !== "live" || document.visibilityState !== "visible") return;
+    const seq = ++this.#resourcesSeq;
+    const epoch = this.#streamEpoch;
     try {
-      await client.getStatus({}, { timeoutMs: PING_TIMEOUT_MS });
+      const reply = await client.getStatus({}, { timeoutMs: PING_TIMEOUT_MS });
+      this.resourcesState = applyPing(
+        this.resourcesState,
+        reply.status,
+        this.link,
+        epoch,
+        this.#streamEpoch,
+        seq,
+        performance.now(),
+        Date.now(),
+      );
     } catch (e) {
+      // A request from before a stream restart says nothing about the new stream.
+      if (!pingFailureApplies(epoch, this.#streamEpoch)) return;
       this.#misdirected(e);
       this.#offline();
       this.#stream?.abort();
@@ -222,7 +265,7 @@ class Device {
     this.busy = true;
     try {
       const reply = await run();
-      if (replyStatus) this.#accept(reply.status);
+      if (replyStatus) this.#accept(reply.status, "command");
       if (done) toasts.show(done);
       return null;
     } catch (e) {

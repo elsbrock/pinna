@@ -43,6 +43,7 @@ import {
   CallState,
   ConfirmationState,
   DeviceService,
+  ResourcesSchema,
   InstallUpdates,
   JoinStage,
   LastBootOutcome,
@@ -212,8 +213,8 @@ const listeners = new Set<() => void>();
 /** Tell every WatchStatus stream that the state changed. */
 const changed = () => listeners.forEach((wake) => wake());
 
-function status(): Status {
-  return create(StatusSchema, {
+function status(withResources = false): Status {
+  const s = create(StatusSchema, {
     version: "0.6.0-mock",
     name: "pinna-6d484b",
     mac: "a0:d0:5b:6d:48:4b",
@@ -291,9 +292,25 @@ function status(): Status {
     },
     sendspin: { state: settings.sendspin ? SendspinState.READY : SendspinState.OFF, name: settings.sendspin ? "Kitchen" : "" },
   });
+  // The real daemon samples on status reads only; command replies leave
+  // resources unset (ADR 0020). The timestamp is dynamic so a long-running mock stays fresh.
+  if (withResources) {
+    s.resources = create(ResourcesSchema, {
+      cpuPercent: 17,
+      load1: 0.9,
+      memoryTotalBytes: 491_134_976n,
+      memoryAvailableBytes: 355_328_000n,
+      userdataTotalBytes: 187_854_848n,
+      userdataAvailableBytes: 44_941_312n,
+      userdataUsedBytes: 132_718_592n,
+      sampledUnixMs: BigInt(Date.now()),
+    });
+  }
+  return s;
 }
 
 const reply = () => ({ status: status() });
+const statusReply = () => ({ status: status(true) });
 
 /** An Action button gesture as an update sets it: an empty prompt keeps the saved question (ADR 0048). */
 function gestureUpdate(saved: ActionGesture | undefined, req: ActionGesture): ActionGesture {
@@ -443,7 +460,7 @@ const wifiNetworks = [
 ];
 
 const device: Partial<ServiceImpl<typeof DeviceService>> = {
-  getStatus: reply,
+  getStatus: statusReply,
   setVolume: (req) => {
     state.volume = Math.min(100, req.percent);
     changed();
@@ -487,7 +504,7 @@ const device: Partial<ServiceImpl<typeof DeviceService>> = {
   },
   async *watchStatus(_req, ctx: HandlerContext) {
     while (!ctx.signal.aborted) {
-      yield reply();
+      yield statusReply();
       // Uptime changes without a state change: send again every 10 s.
       await nextChange(10_000, ctx.signal);
     }

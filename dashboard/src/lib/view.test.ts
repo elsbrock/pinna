@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type {
+  Resources,
   RecordingKind,
   Satellite,
   Security,
@@ -109,8 +110,13 @@ import {
   unjoinable,
   downloadProgress,
   bitrate,
+  applyPing,
   health,
   healthWord,
+  resourcesAge,
+  resourcesText,
+  mergeResources,
+  pingFailureApplies,
   heldText,
   installSteps,
   ringEffect,
@@ -1370,4 +1376,414 @@ test("the install window's length is shown across midnight too", () => {
   assert.equal(windowLength("05:00", "03:00"), "22 h");
   assert.equal(windowLength("03:00", "03:00"), null);
   assert.equal(windowLength("", "03:00"), null);
+});
+
+// The measured device report: 479624 kB total, 347000 kB available (ADR 0020).
+const SAMPLE_MS = 1_766_000_000_000n;
+const SAMPLE_WALL = Number(SAMPLE_MS);
+const resources = (over: Partial<Resources> = {}): Resources => ({
+  $typeName: "pinna.v1.Resources",
+  cpuPercent: 17,
+  load1: 0.9,
+  memoryTotalBytes: 491_134_976n,
+  memoryAvailableBytes: 355_328_000n,
+  userdataTotalBytes: 187_854_848n,
+  userdataAvailableBytes: 44_941_312n,
+  userdataUsedBytes: 132_718_592n,
+  sampledUnixMs: SAMPLE_MS,
+  ...over,
+});
+
+test("the resources row shows CPU, MEM and DATA, with bytes, load and age in the details", () => {
+  const st = mergeResources(
+    null,
+    status({ resources: resources(), uptimeSeconds: 100n }),
+    "live",
+    1,
+    "watch",
+    1,
+    1_000,
+    SAMPLE_WALL,
+  );
+  const text = resourcesText(st, "live", 5_000);
+  if (text.kind === "note") return assert.fail("expected values");
+  assert.equal(text.kind, "values");
+  assert.equal(text.cpu, "17%");
+  assert.equal(text.ram, "28%");
+  assert.equal(text.data, "75%");
+  assert.match(text.details, /MEM: 129\.5 MiB used of 468\.4 MiB/);
+  assert.match(text.details, /user data: 126\.6 MiB used, 9\.7 MiB reserved for root, 42\.9 MiB free of 179\.2 MiB/);
+  assert.match(text.details, /load 0\.90/);
+  assert.match(text.details, /sampled 4 s ago/);
+  assert.match(text.aria, /CPU 17 percent of all cores, MEM 28 percent, user data 75 percent used/);
+});
+
+test("MEM uses Math.round for a fractional percentage, not floor", () => {
+  const st = mergeResources(
+    null,
+    status({ resources: resources({ memoryTotalBytes: 1_000n, memoryAvailableBytes: 724n }) }),
+    "live",
+    1,
+    "watch",
+    1,
+    1_000,
+    SAMPLE_WALL,
+  );
+  const text = resourcesText(st, "live", 1_000);
+  if (text.kind === "note") return assert.fail("expected values");
+  // 276 / 1000 = 27.6%: floor would show 27%, the one rule shows 28%.
+  assert.equal(text.ram, "28%");
+});
+
+test("a missing CPU sample keeps the row and shows a dash", () => {
+  const st = mergeResources(
+    null,
+    status({ resources: resources({ cpuPercent: undefined }) }),
+    "live",
+    1,
+    "watch",
+    1,
+    1_000,
+    SAMPLE_WALL,
+  );
+  const text = resourcesText(st, "live", 1_000);
+  if (text.kind === "note") return assert.fail("expected values");
+  assert.equal(text.kind, "cpu-missing");
+  assert.equal(text.cpu, "—");
+  assert.equal(text.ram, "28%");
+  assert.equal(text.data, "75%");
+  assert.match(text.aria, /CPU not available, MEM 28 percent, user data 75 percent used/);
+});
+
+test("a missing or zero memory total shows a MEM dash, and bigint is guarded", () => {
+  for (const total of [undefined, 0n, BigInt(Number.MAX_SAFE_INTEGER) + 1n]) {
+    const st = mergeResources(
+      null,
+      status({ resources: resources({ memoryTotalBytes: total }) }),
+      "live",
+      1,
+      "watch",
+      1,
+      1_000,
+      SAMPLE_WALL,
+    );
+    const text = resourcesText(st, "live", 1_000);
+    if (text.kind === "note") return assert.fail("expected values");
+    assert.equal(text.ram, "—");
+    assert.equal(text.aria.includes("MEM not available"), true);
+    assert.doesNotMatch(text.details, /used of/);
+  }
+});
+
+test("DATA uses used / (used + available), and missing or zero fields show a dash", () => {
+  const value = (over: Partial<Resources>) =>
+    resourcesText(
+      mergeResources(null, status({ resources: resources(over) }), "live", 1, "watch", 1, 1_000, SAMPLE_WALL),
+      "live",
+      1_000,
+    );
+  const measured = value({});
+  if (measured.kind === "note") return assert.fail("expected values");
+  // 132,718,592 / (132,718,592 + 44,941,312) = 74.65%, not total - available.
+  assert.equal(measured.data, "75%");
+  assert.match(measured.details, /126\.6 MiB used/);
+
+  for (const over of [
+    { userdataTotalBytes: undefined },
+    { userdataUsedBytes: undefined },
+    { userdataAvailableBytes: undefined },
+    { userdataTotalBytes: 0n },
+    { userdataUsedBytes: 0n, userdataAvailableBytes: 0n },
+    { userdataTotalBytes: BigInt(Number.MAX_SAFE_INTEGER) + 1n },
+  ]) {
+    const text = value(over);
+    if (text.kind === "note") return assert.fail("expected values");
+    assert.equal(text.data, "—");
+    assert.equal(text.aria.includes("user data not available"), true);
+    assert.doesNotMatch(text.details, /reserved for root/);
+  }
+});
+
+test("CPU percentages clamp to 0 to 100", () => {
+  const at = (cpuPercent: number) =>
+    resourcesText(
+      mergeResources(null, status({ resources: resources({ cpuPercent }) }), "live", 1, "watch", 1, 1_000, SAMPLE_WALL),
+      "live",
+      1_000,
+    );
+  const high = at(150);
+  const low = at(-5);
+  if (high.kind === "note" || low.kind === "note") return assert.fail("expected values");
+  assert.equal(high.cpu, "100%");
+  assert.equal(low.cpu, "0%");
+});
+
+test("no resources, offline and stale samples show a visible reason", () => {
+  const old = mergeResources(null, status({ resources: undefined }), "live", 1, "watch", 1, 1_000, SAMPLE_WALL);
+  const oldText = resourcesText(old, "live", 1_000);
+  assert.equal(oldText.kind, "note");
+  if (oldText.kind === "note") {
+    assert.equal(oldText.note, "No CPU/MEM/DATA");
+    assert.match(oldText.details, /did not report CPU\/MEM\/DATA/);
+  }
+
+  const st = mergeResources(null, status({ resources: resources() }), "live", 1, "watch", 1, 1_000, SAMPLE_WALL);
+  const offline = resourcesText(st, "offline", 1_000);
+  assert.equal(offline.kind, "note");
+  if (offline.kind === "note") assert.equal(offline.note, "CPU/MEM/DATA unavailable");
+
+  const stale = resourcesText(st, "live", 1_000 + 30_000);
+  assert.equal(stale.kind, "note");
+  if (stale.kind === "note") {
+    assert.equal(stale.note, "CPU/MEM/DATA unavailable");
+    assert.match(stale.details, /not current/);
+  }
+});
+
+test("a sample is stale at exactly 30 s and fresh at 29,999 ms", () => {
+  const st = mergeResources(null, status({ resources: resources() }), "live", 1, "watch", 1, 1_000, SAMPLE_WALL);
+  assert.equal(resourcesAge(st, 1_000 + 29_999).fresh, true);
+  assert.equal(resourcesAge(st, 1_000 + 30_000).fresh, false);
+  assert.equal(resourcesAge(st, 1_000 + 30_000).reason, "stale");
+});
+
+test("zero and implausibly old samples are rejected; a stale RTC uses local receipt", () => {
+  const zero = mergeResources(
+    null,
+    status({ resources: resources({ sampledUnixMs: 0n }) }),
+    "live",
+    1,
+    "watch",
+    1,
+    1_000,
+    SAMPLE_WALL,
+  );
+  assert.equal(zero?.resources, null);
+
+  const justOld = mergeResources(
+    null,
+    status({ resources: resources({ sampledUnixMs: BigInt(SAMPLE_WALL - 30_000) }) }),
+    "live",
+    1,
+    "watch",
+    1,
+    1_000,
+    SAMPLE_WALL,
+  );
+  assert.equal(justOld?.resources, null);
+  const fresh = mergeResources(
+    null,
+    status({ resources: resources({ sampledUnixMs: BigInt(SAMPLE_WALL - 29_999) }) }),
+    "live",
+    1,
+    "watch",
+    1,
+    1_000,
+    SAMPLE_WALL,
+  );
+  assert.notEqual(fresh?.resources, null);
+
+  // A stale RTC (far from the browser's clock) says nothing about age.
+  const staleRtc = mergeResources(
+    null,
+    status({ resources: resources({ sampledUnixMs: 1_000n }) }),
+    "live",
+    1,
+    "watch",
+    1,
+    1_000,
+    SAMPLE_WALL,
+  );
+  assert.notEqual(staleRtc?.resources, null);
+});
+
+test("the same cached sample keeps its original receipt time", () => {
+  const first = mergeResources(null, status({ resources: resources() }), "live", 1, "watch", 1, 1_000, SAMPLE_WALL);
+  const again = mergeResources(first, status({ resources: resources() }), "live", 1, "watch", 2, 5_000, SAMPLE_WALL);
+  assert.equal(again?.receivedAtMono, 1_000);
+});
+
+test("a clock that jumps backwards within a boot is a correction, not an old sample", () => {
+  const first = mergeResources(null, status({ resources: resources() }), "live", 1, "watch", 1, 1_000, SAMPLE_WALL);
+  const corrected = mergeResources(
+    first,
+    status({ resources: resources({ sampledUnixMs: SAMPLE_MS - 1_000n }) }),
+    "live",
+    1,
+    "watch",
+    2,
+    2_000,
+    SAMPLE_WALL,
+  );
+  assert.equal(corrected?.resources?.sampledUnixMs, SAMPLE_MS - 1_000n);
+});
+
+test("an out-of-order ping cannot replace a newer watch sample", () => {
+  const first = mergeResources(null, status({ resources: resources() }), "live", 1, "watch", 10, 1_000, SAMPLE_WALL);
+  const late = mergeResources(
+    first,
+    status({ resources: resources({ sampledUnixMs: SAMPLE_MS + 1n }) }),
+    "live",
+    1,
+    "ping",
+    9,
+    2_000,
+    SAMPLE_WALL,
+  );
+  assert.equal(late?.resources?.sampledUnixMs, SAMPLE_MS);
+
+  const newer = mergeResources(
+    first,
+    status({ resources: resources({ cpuPercent: 7 }) }),
+    "live",
+    1,
+    "ping",
+    12,
+    2_000,
+    SAMPLE_WALL,
+  );
+  assert.equal(newer?.resources?.cpuPercent, 7);
+
+  // A ping requested in the previous stream does not replace the new stream's sample.
+  const current = mergeResources(
+    null,
+    status({ resources: resources({ cpuPercent: 5 }) }),
+    "live",
+    2,
+    "watch",
+    10,
+    1_000,
+    SAMPLE_WALL,
+  );
+  const stalePing = applyPing(
+    current,
+    status({ resources: resources({ cpuPercent: 8 }) }),
+    "live",
+    1,
+    2,
+    11,
+    2_000,
+    SAMPLE_WALL,
+  );
+  assert.equal(stalePing?.streamEpoch, 2);
+  assert.equal(stalePing?.resources?.cpuPercent, 5);
+});
+
+test("a ping reply in flight across a stream restart cannot seed the new stream", () => {
+  const reply = status({ resources: resources() });
+  // With no previous sample, the old reply must be ignored rather than accepted.
+  assert.equal(applyPing(null, reply, "live", 1, 2, 12, 1_000, SAMPLE_WALL), null);
+  // The current stream and link apply it.
+  const applied = applyPing(null, reply, "live", 2, 2, 12, 1_000, SAMPLE_WALL);
+  assert.equal(applied?.streamEpoch, 2);
+  assert.notEqual(applied?.resources, null);
+  // Offline keeps whatever it had.
+  assert.equal(applyPing(null, reply, "offline", 2, 2, 12, 1_000, SAMPLE_WALL), null);
+});
+
+test("a failed ping from an old stream cannot take a healthy new stream offline", () => {
+  // The request started before #run restarted the stream; its failure is stale.
+  assert.equal(pingFailureApplies(1, 2), false);
+  // A failure in the current stream still makes the page offline.
+  assert.equal(pingFailureApplies(2, 2), true);
+});
+
+test("a ping older than a boot-reset command cannot bring the old resources back", () => {
+  const first = mergeResources(
+    null,
+    status({ resources: resources(), uptimeSeconds: 1_000n, version: "0.1.0" }),
+    "live",
+    1,
+    "watch",
+    3,
+    1_000,
+    SAMPLE_WALL,
+  );
+  // The command sees a lower uptime and clears the resources at sequence 6.
+  const reset = mergeResources(
+    first,
+    status({ resources: resources({ cpuPercent: 99 }), uptimeSeconds: 5n, version: "0.1.0" }),
+    "live",
+    1,
+    "command",
+    6,
+    2_000,
+    SAMPLE_WALL,
+  );
+  assert.equal(reset?.resources, null);
+  // A ping requested before the command (sequence 5) arrives after it.
+  const late = mergeResources(reset, status({ resources: resources() }), "live", 1, "ping", 5, 3_000, SAMPLE_WALL);
+  assert.equal(late?.resources, null);
+});
+
+test("a new stream, a new boot or a changed version clears the old resources sample", () => {
+  const first = mergeResources(
+    null,
+    status({ resources: resources(), uptimeSeconds: 1_000n, version: "0.1.0" }),
+    "live",
+    1,
+    "watch",
+    1,
+    1_000,
+    SAMPLE_WALL,
+  );
+
+  // A new stream with no resources: the note appears at once, not the old values.
+  const restarted = mergeResources(first, status({ resources: undefined }), "live", 2, "watch", 1, 2_000, SAMPLE_WALL);
+  assert.equal(restarted?.resources, null);
+
+  // A lower uptime in the same stream is a new boot.
+  const rebooted = mergeResources(
+    first,
+    status({ resources: resources({ cpuPercent: 4 }), uptimeSeconds: 5n, version: "0.1.0" }),
+    "live",
+    1,
+    "watch",
+    2,
+    2_000,
+    SAMPLE_WALL,
+  );
+  assert.equal(rebooted?.resources?.cpuPercent, 4);
+
+  // A changed version is a new image, even with a higher uptime.
+  const newImage = mergeResources(
+    first,
+    status({ resources: resources({ cpuPercent: 6 }), uptimeSeconds: 2_000n, version: "0.2.0" }),
+    "live",
+    1,
+    "watch",
+    3,
+    2_000,
+    SAMPLE_WALL,
+  );
+  assert.equal(newImage?.resources?.cpuPercent, 6);
+});
+
+test("a command reply notices a new boot but never carries a resources sample", () => {
+  const first = mergeResources(
+    null,
+    status({ resources: resources(), uptimeSeconds: 1_000n, version: "0.1.0" }),
+    "live",
+    1,
+    "watch",
+    1,
+    1_000,
+    SAMPLE_WALL,
+  );
+  const reply = mergeResources(
+    first,
+    status({ resources: resources({ cpuPercent: 99 }), uptimeSeconds: 900n, version: "0.1.0" }),
+    "live",
+    1,
+    "command",
+    2,
+    2_000,
+    SAMPLE_WALL,
+  );
+  assert.equal(reply?.resources, null);
+});
+
+test("offline clears the resources state", () => {
+  const first = mergeResources(null, status({ resources: resources() }), "live", 1, "watch", 1, 1_000, SAMPLE_WALL);
+  assert.equal(mergeResources(first, status({ resources: resources() }), "offline", 1, "watch", 2, 2_000, SAMPLE_WALL), null);
 });

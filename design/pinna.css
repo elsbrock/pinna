@@ -405,9 +405,26 @@ a.pn-device:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 /* ---------- Identity (the satellite at the top of the nav) ---------- */
 /* Lighter than the sidebar in dark, so the dark device holds its shape; about surface-sunken in light. */
 .pn-ident { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 2px 8px; padding: 12px 8px; border-radius: var(--radius-md); background: color-mix(in oklab, var(--surface-raised) 88%, var(--ink)); }
-.pn-ident > .pn-ring, .pn-ident > .pn-drawing { grid-row: span 2; }
+.pn-ident > .pn-ring, .pn-ident > .pn-drawing { grid-row: 1 / span 2; }
 .pn-ident-name { font-weight: 700; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .pn-ident .pn-health { font-size: 13px; line-height: 18px; }
+/* Three grid rows: name, health, and one full-width micro row. Measured headless
+   at 1920x1080: CPU 17/MEM 28/DATA 75 is 201.55 px and the all-100% case is
+   201.59 px against 207 px of content, 5.45 px of slack, one line, no overflow.
+   At 200% text the row wraps: the card grows 81 to 150 px over three lines with
+   no horizontal overflow. The 81 px skeleton is for normal size. */
+.pn-ident-stats,
+.pn-ident-stats-note {
+  grid-column: 1 / -1; grid-row: 3; min-width: 0; overflow: hidden; white-space: nowrap;
+}
+.pn-ident-stats { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--space-3); }
+.pn-ident-stat {
+  display: inline-flex; align-items: baseline; gap: var(--space-1); min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pn-ident-stat-label { color: var(--ink-muted); text-transform: uppercase; }
+.pn-ident-stat-value { min-width: 4ch; text-align: right; color: var(--ink); }
+.pn-ident-stats-note { color: var(--ink-muted); }
 /* As a button: it opens the satellite switcher. */
 /* The drawing's column is the satellite list's (pn-sat), so the names line up when it opens. */
 button.pn-ident { width: 100%; box-sizing: border-box; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; grid-template-columns: 48px minmax(0, 1fr) auto; transition: background-color .12s; }
@@ -415,6 +432,7 @@ button.pn-ident > .pn-ring, button.pn-ident > .pn-drawing { justify-self: center
 button.pn-ident:hover, button.pn-ident[aria-expanded="true"] { background: var(--line); }
 button.pn-ident:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 button.pn-ident > .pn-ident-name, button.pn-ident > .pn-health { grid-column: 2; }
+button.pn-ident > .pn-ident-stats, button.pn-ident > .pn-ident-stats-note { grid-column: 1 / -1; grid-row: 3; }
 .pn-ident-chev { grid-row: 1 / span 2; grid-column: 3; width: 16px; height: 16px; color: var(--ink-muted); transform: rotate(180deg); }
 
 /* ---------- Popover + Satellite (the switcher over the identity) ---------- */
