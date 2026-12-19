@@ -48,6 +48,7 @@ and so does publishing a release, which adds its docs to the version menu.
 | `src/pages/docs/[...slug].astro` | Docs route (one page per Markdown entry, in every version) |
 | `src/content/docs/*.md` | Docs content on `main`, served at `/docs/next/` |
 | `src/lib/versions.ts`, `scripts/docs-archive.mjs` | Docs versions: which releases, where each one lives, the menu |
+| `docs-fixes/<tag>.patch` | Corrections to the docs of a release that is already out |
 | `src/layouts/` | Base layout and the docs layout (header, sidebar, pager) |
 | `src/components/` | Header, footer, sidebar, search, icons, logo, and the device drawings (`DeviceDrawing.astro`, staged and animated in the hero by `RingDemo.astro`) |
 | `src/lib/site.ts` | Site constants, sidebar structure, link helpers |
@@ -77,6 +78,16 @@ engines. A page that only `main` has redirects from `/docs/<page>/` to
 `/docs/<page>/`.
 
 To see a change to the docs, open it under `/docs/next/`.
+
+A change on `main` reaches `/docs/` with the next stable release. To correct
+the docs of a release that is already out, add `docs-fixes/<tag>.patch`, such
+as `docs-fixes/v0.9.1.patch`: the build applies it to that release's copy, and
+fails if it doesn't apply. The tag stays as it is. Make the patch at the top
+of the repository, from a change to the docs on `main`:
+
+```sh
+git diff <commit>~ <commit> -- website/src/content/docs > website/docs-fixes/<tag>.patch
+```
 
 ## Notes
 

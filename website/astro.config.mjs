@@ -56,7 +56,7 @@ const WITHDRAWN = JSON.parse(
   readFileSync(new URL("../services/updates/withdrawn.json", import.meta.url), "utf8"),
 );
 const ARCHIVED = pickVersions(git("tag", "--list", "v*").split("\n").filter(Boolean), WITHDRAWN);
-extractArchive(REPO, ARCHIVED, ARCHIVE);
+extractArchive(REPO, ARCHIVED, ARCHIVE, fileURLToPath(new URL("./docs-fixes/", import.meta.url)));
 const STABLE = newestStable(ARCHIVED);
 /**
  * The releases the docs' Release notes page lists, newest first, with the

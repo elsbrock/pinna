@@ -6,9 +6,10 @@
 // the default docs at /docs/; main is at /docs/next/. Each listed tag's
 // Markdown and diagrams are copied out of git into build/docs-archive/<tag>/,
 // where the `archive` content collection reads them; the current layout
-// renders them.
+// renders them. A correction to a release that is already out is a patch in
+// website/docs-fixes/<tag>.patch, applied to that copy: the tag never moves.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 /** Release tags, as the release workflow accepts them. */
@@ -112,10 +113,13 @@ function filesAt(repo, tag, dir) {
 }
 
 /**
- * Copy the docs and diagrams of each tag into `out`, replacing what was
- * there: `out/<tag>/docs/*.md` and `out/<tag>/diagrams/*.svg`.
+ * Copy the docs and diagrams of each tag into `out`, a folder in `repo`,
+ * replacing what was there: `out/<tag>/docs/*.md` and
+ * `out/<tag>/diagrams/*.svg`. Then apply `fixes/<tag>.patch` to the docs,
+ * where there is one. A patch that doesn't apply fails the build, so a
+ * correction can't go missing.
  */
-export function extractArchive(repo, tags, out) {
+export function extractArchive(repo, tags, out, fixes) {
   rmSync(out, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
   for (const tag of tags) {
@@ -128,6 +132,12 @@ export function extractArchive(repo, tags, out) {
         mkdirSync(path.dirname(target), { recursive: true });
         writeFileSync(target, file.content);
       }
+    }
+    const fix = path.join(fixes, `${tag}.patch`);
+    if (existsSync(fix)) {
+      // -p4 takes a/website/src/content/ off the paths, which leaves docs/.
+      const copy = path.relative(repo, path.join(out, tag));
+      git(repo, "apply", "-p4", `--directory=${copy}`, path.resolve(fix));
     }
   }
 }
