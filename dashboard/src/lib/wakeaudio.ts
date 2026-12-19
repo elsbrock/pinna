@@ -66,18 +66,10 @@ export function endsAt(k: WakeAudio, receivedAt: number, now: Date): string {
 /** "on 26 Dec 14:05", or "at 14:05" today. */
 export const onThe = (time: string) => `${/^\d\d:/.test(time) ? "at" : "on"} ${time}`;
 
-/** The ring and the microphones, as far as keeping depends on them. */
-export type Paused = { muted: boolean; ringBrightness: number };
-
-/** Why no new wakes are kept while it is on, or null. */
-export function pausedBy(p: Paused): string | null {
-  if (p.muted) return "The microphones are off, so no new wakes are kept.";
-  if (p.ringBrightness === 0) return "The ring's brightness is 0, so no new wakes are kept.";
-  return null;
-}
+const MUTED = "The microphones are off, so no new wakes are kept.";
 
 /** The hint under the switch. */
-export function keepHint(k: WakeAudio | undefined, p: Paused, receivedAt: number, now: Date): string {
+export function keepHint(k: WakeAudio | undefined, muted: boolean, receivedAt: number, now: Date): string {
   if (!k) {
     return (
       "Collects real and false wakes, to train your own wake word with. For 7 days, the satellite keeps the last 20 " +
@@ -87,7 +79,7 @@ export function keepHint(k: WakeAudio | undefined, p: Paused, receivedAt: number
   }
   if (k.waitingForClock) return "Waiting for the time. Nothing is kept until then.";
   const until = `On until ${endsAt(k, receivedAt, now)}. Then it turns off and deletes the audio.`;
-  return [pausedBy(p), until].filter(Boolean).join(" ");
+  return muted ? `${MUTED} ${until}` : until;
 }
 
 /** When what is kept is deleted. Extending doesn't keep a wake longer than 7 days. */
@@ -105,7 +97,7 @@ function deleted(k: WakeAudio, receivedAt: number, now: Date): string {
 /** The Overview's title and sentences, or null while it is off. */
 export function keptLine(
   k: WakeAudio | undefined,
-  p: Paused,
+  muted: boolean,
   receivedAt: number,
   now: Date,
 ): { title: string; text: string } | null {
@@ -114,7 +106,7 @@ export function keptLine(
   const text = k.waitingForClock
     ? "Waiting for the time. Nothing is kept until then."
     : [
-        pausedBy(p),
+        muted && MUTED,
         n
           ? `${wakes(n)} ${n === 1 ? "is" : "are"} kept. ${deleted(k, receivedAt, now)}`
           : `Nothing is kept yet. It turns off ${onThe(endsAt(k, receivedAt, now))}.`,

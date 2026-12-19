@@ -1647,7 +1647,7 @@ export type Settings = Message<"pinna.v1.Settings"> & {
 
   /**
    * The brightness of everything the ring shows, the ring light included,
-   * 0 to 100. Home Assistant shows it as **LED brightness**.
+   * 10 to 100. Home Assistant shows it as **LED brightness**.
    *
    * @generated from field: uint32 led_brightness = 4;
    */
@@ -2311,8 +2311,8 @@ export type UpdateSettingsRequest = Message<"pinna.v1.UpdateSettingsRequest"> & 
 
   /**
    * The brightness of everything the ring shows, the ring light included,
-   * 0 to 100. Home Assistant shows it as **LED brightness**. A value above 100
-   * fails with `invalid_argument`.
+   * 10 to 100. Home Assistant shows it as **LED brightness**. A value below 10
+   * or above 100 fails with `invalid_argument`.
    *
    * @generated from field: optional uint32 led_brightness = 4;
    */

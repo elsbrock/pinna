@@ -3059,8 +3059,8 @@ async fn the_audio_of_a_wake_that_starts_no_request_is_not_kept() {
     assert_eq!(kept(&d), 0);
 }
 
-/// A request can start while the ring shows something else, or nothing: then
-/// nobody could see that the satellite listened.
+/// A request can start while the ring shows something else: then nobody could
+/// see that the satellite listened.
 #[tokio::test]
 async fn the_audio_of_a_wake_is_not_kept_when_the_ring_does_not_show_listening() {
     let mut d = Device::new();
@@ -3084,13 +3084,19 @@ async fn the_audio_of_a_wake_is_not_kept_when_the_ring_does_not_show_listening()
     detect(&mut d);
     d.wake().await;
     assert_eq!(kept(&d), 0, "the ring runs its test pattern");
+}
 
+#[tokio::test]
+async fn the_ring_cannot_be_turned_dark() {
     let mut d = Device::new();
-    d.ha(HaCommand::VoiceSubscribed(true)).await;
-    d.brain.settings.led_brightness = 0;
-    detect(&mut d);
-    d.wake().await;
-    assert_eq!(kept(&d), 0, "the ring is dark");
+    for (set, shown) in [(0.0, 10), (40.0, 40)] {
+        d.brain.number("led_brightness".into(), set).await;
+        assert_eq!(d.brain.settings.led_brightness, shown);
+        d.expect(&[DeviceEvent::NumberState {
+            object_id: "led_brightness".into(),
+            value: f32::from(shown),
+        }]);
+    }
 }
 
 #[tokio::test]

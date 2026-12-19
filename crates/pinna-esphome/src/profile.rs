@@ -67,6 +67,9 @@ pub const ALARM_CHIMES: &str = "Chimes";
 pub const ALARM_BELL: &str = "Bell";
 /// The "Audio output" select's options (ADR 0004).
 pub const OUTPUT_AUTOMATIC: &str = "Automatic";
+/// The lowest "LED brightness", in %: the ring has to show that the satellite
+/// listens (ADR 0007). A guess, to be settled by eye.
+pub const LED_BRIGHTNESS_MIN: u8 = 10;
 pub const OUTPUT_SPEAKER: &str = "Built-in speaker";
 pub const OUTPUT_AUX: &str = "AUX";
 /// The "Action press", "Action double press" and "Action hold" selects'
@@ -197,12 +200,15 @@ pub fn echo_dot_entities(cfg: &mut DeviceConfig) {
             None,
             "mdi:tune-variant",
         ),
-        number(
-            "led_brightness",
-            "LED brightness",
-            Some("%"),
-            "mdi:brightness-6",
-        ),
+        NumberConfig {
+            min: f32::from(LED_BRIGHTNESS_MIN),
+            ..number(
+                "led_brightness",
+                "LED brightness",
+                Some("%"),
+                "mdi:brightness-6",
+            )
+        },
     ];
     cfg.buttons = vec![
         ButtonConfig {

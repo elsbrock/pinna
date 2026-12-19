@@ -109,7 +109,7 @@ pub struct LedState {
     /// The setup hotspot runs (ADR 0028): shown while idle and nothing else
     /// is, below the boot stages.
     pub setup: bool,
-    /// Overall ring brightness 0..=100 ("LED brightness" number).
+    /// Overall ring brightness, up to 100 ("LED brightness" number).
     pub brightness: u8,
     /// The baby monitor's pattern (ADR 0046): the pilot, Sending or Lost. Shown
     /// only where the idle ring would show; see [`frame_for`].
@@ -151,12 +151,12 @@ impl Default for LedState {
 }
 
 /// The baby monitor's patterns keep this share of brightness (ADR 0046), so a
-/// ring at brightness 0 still shows that a room is heard. Placeholder, settled
-/// by eye in the dark.
+/// ring at its lowest brightness still shows that a room is heard. Placeholder,
+/// settled by eye in the dark.
 const BABY_MONITOR_FLOOR: u8 = 20;
 
-/// The reset's arc keeps this share of brightness (ADR 0050), so a ring at
-/// brightness 0 still shows what the held keys will do. Placeholder.
+/// The reset's arc keeps this share of brightness (ADR 0050), so a ring at its
+/// lowest brightness still shows what the held keys will do. Placeholder.
 const RESET_FLOOR: u8 = 20;
 
 /// `music`: the band levels sounding now, if music is playing. `speech`: the
@@ -892,12 +892,30 @@ mod tests {
         );
     }
 
+    /// goals.md: the ring shows whenever the satellite listens.
     #[test]
-    fn baby_monitor_keeps_a_floor_at_brightness_zero() {
+    fn listening_shows_at_the_lowest_brightness() {
+        let now = Instant::now();
+        for base in [Effect::Listening, Effect::ListeningAt(90)] {
+            let s = LedState {
+                base,
+                brightness: pinna_esphome::LED_BRIGHTNESS_MIN,
+                ..Default::default()
+            };
+            // Over a whole pulse, the dimmest moment included.
+            for ms in (0..1600).step_by(100) {
+                let f = frame_for(&s, None, now, now + Duration::from_millis(ms), None, None);
+                assert!(lit(&f) > 0, "{base:?} is dark after {ms} ms");
+            }
+        }
+    }
+
+    #[test]
+    fn baby_monitor_keeps_a_floor_at_the_lowest_brightness() {
         let now = Instant::now();
         let mut s = LedState {
             base: Effect::Idle,
-            brightness: 0,
+            brightness: pinna_esphome::LED_BRIGHTNESS_MIN,
             baby_monitor: Some(Effect::BabyMonitorSending),
             ..Default::default()
         };
@@ -906,7 +924,7 @@ mod tests {
             frame_for(&s, None, now, now, None, None),
             [scale(sending, 0.2); RING_PIXELS]
         );
-        // Without the layer, brightness 0 is dark, as before.
+        // Without the layer, an idle ring is dark.
         s.baby_monitor = None;
         assert_eq!(
             frame_for(&s, None, now, now, None, None),
@@ -928,7 +946,7 @@ mod tests {
             timer: Some(0.5),
             setup: true,
             call: Some(Effect::InCall),
-            brightness: 0,
+            brightness: pinna_esphome::LED_BRIGHTNESS_MIN,
             reset: Some(ResetRing::Holding(held)),
             ..Default::default()
         };

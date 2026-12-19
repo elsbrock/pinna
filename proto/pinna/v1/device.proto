@@ -1162,7 +1162,7 @@ message Settings {
   // The wake word sensitivity, 0 to 100. A higher value wakes more easily.
   uint32 wake_sensitivity = 3;
   // The brightness of everything the ring shows, the ring light included,
-  // 0 to 100. Home Assistant shows it as **LED brightness**.
+  // 10 to 100. Home Assistant shows it as **LED brightness**.
   uint32 led_brightness = 4;
   // The ids of the active wake words, at most two, in Home Assistant's order.
   repeated string wake_words = 5;
@@ -1454,8 +1454,8 @@ message UpdateSettingsRequest {
   // `invalid_argument`.
   optional uint32 wake_sensitivity = 3;
   // The brightness of everything the ring shows, the ring light included,
-  // 0 to 100. Home Assistant shows it as **LED brightness**. A value above 100
-  // fails with `invalid_argument`.
+  // 10 to 100. Home Assistant shows it as **LED brightness**. A value below 10
+  // or above 100 fails with `invalid_argument`.
   optional uint32 led_brightness = 4;
   // The ids of the active wake words: at most two ids from
   // `Status.wake_word.available`, without repeats, each one a word that can

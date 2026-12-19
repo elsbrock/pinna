@@ -8,6 +8,16 @@ pub fn percent(name: &str, v: u32) -> Result<u8, String> {
     }
 }
 
+/// The ring's brightness: never dark, so that the ring can show that the
+/// satellite listens (ADR 0007).
+pub fn led_brightness(v: u32) -> Result<u8, String> {
+    let min = pinna_esphome::LED_BRIGHTNESS_MIN;
+    match u8::try_from(v) {
+        Ok(v) if (min..=100).contains(&v) => Ok(v),
+        _ => Err(format!("led_brightness must be between {min} and 100")),
+    }
+}
+
 /// The longest address Pinna stores or plays.
 pub const URL_MAX: usize = 2048;
 
@@ -87,6 +97,18 @@ mod tests {
             percent("volume", 101).unwrap_err(),
             "volume must be between 0 and 100"
         );
+    }
+
+    #[test]
+    fn the_ring_cannot_be_set_dark() {
+        assert_eq!(led_brightness(10), Ok(10));
+        assert_eq!(led_brightness(100), Ok(100));
+        for v in [0, 9, 101, 256 + 50] {
+            assert_eq!(
+                led_brightness(v).unwrap_err(),
+                "led_brightness must be between 10 and 100"
+            );
+        }
     }
 
     #[test]

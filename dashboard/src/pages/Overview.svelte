@@ -112,14 +112,7 @@
     debugging ? secondsUntil(device.receivedAt + debugging.secondsLeft * 1000, device.now) : 0,
   );
   // The audio of wakes is kept (ADR 0051): everyone who opens the dashboard sees it.
-  const keeping = $derived(
-    keptLine(
-      s?.wakeAudio,
-      { muted: !!s?.muted, ringBrightness: s?.settings?.ledBrightness ?? 100 },
-      device.receivedAt,
-      new Date(device.now),
-    ),
-  );
+  const keeping = $derived(keptLine(s?.wakeAudio, !!s?.muted, device.receivedAt, new Date(device.now)));
   let stoppingDebugging = $state(false);
   let confirmingStopDebugging = $state(false);
   async function stopDebugging() {

@@ -270,6 +270,14 @@ where
     Ok(mode)
 }
 
+/// An older pinnad could save a ring that is dark while the satellite listens.
+fn visible_brightness<'de, D>(deserializer: D) -> Result<u8, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(u8::deserialize(deserializer)?.max(pinna_esphome::LED_BRIGHTNESS_MIN))
+}
+
 /// Unknown keys are kept, not refused: after a rollback to an older image, a
 /// key only the newer pinnad wrote must not reset the rest (mute included),
 /// and must still be there after the next update (ADR 0007).
@@ -289,7 +297,8 @@ pub struct Settings {
     pub reply_volume: Option<u8>,
     /// Wake word sensitivity 0..=100 (LibreEcho's scale).
     pub wake_sensitivity: u8,
-    /// LED ring brightness 0..=100.
+    /// LED ring brightness, `LED_BRIGHTNESS_MIN`..=100.
+    #[serde(deserialize_with = "visible_brightness")]
     pub led_brightness: u8,
     /// Wake word detection on/off ("Wake word" switch).
     pub wake_word: bool,
@@ -879,6 +888,17 @@ mod tests {
         // Written by hand for a press, it reads as the default.
         let read: Settings = toml::from_str("action_press = \"baby_monitor\"\n").unwrap();
         assert_eq!(read.action(Gesture::Press, true), ButtonAction::Request);
+    }
+
+    #[test]
+    fn a_dark_ring_saved_by_an_older_pinnad_becomes_visible() {
+        let read: Settings = toml::from_str("led_brightness = 0\nvolume = 30\n").unwrap();
+        assert_eq!((read.led_brightness, read.volume), (10, 30));
+        let read: Settings = toml::from_str("led_brightness = 40\n").unwrap();
+        assert_eq!(read.led_brightness, 40);
+        // Without the key, the default stands.
+        let read: Settings = toml::from_str("volume = 30\n").unwrap();
+        assert_eq!(read.led_brightness, 100);
     }
 
     #[test]

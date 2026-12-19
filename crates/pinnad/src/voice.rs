@@ -3955,7 +3955,11 @@ impl Brain {
     }
 
     async fn number(&mut self, object_id: String, value: f32) {
-        let v = value.round().clamp(0.0, 100.0) as u8;
+        let min = match object_id.as_str() {
+            "led_brightness" => pinna_esphome::LED_BRIGHTNESS_MIN,
+            _ => 0,
+        };
+        let v = value.round().clamp(f32::from(min), 100.0) as u8;
         match object_id.as_str() {
             "volume" => {
                 self.set_volume(v).await;
@@ -4339,13 +4343,12 @@ impl Brain {
     }
 
     /// Someone in the room can see that the satellite listens: no confirmation
-    /// and no test pattern is in the way, and the ring isn't turned down to 0.
+    /// and no test pattern is in the way.
     fn ring_shows_listening(&self) -> bool {
         let ring = self.leds.borrow();
         // The test pattern has a Listening step of its own.
         self.led_test.is_none()
             && matches!(ring.base, Effect::Listening | Effect::ListeningAt(_))
-            && ring.brightness > 0
             && ring.reset.is_none()
     }
 

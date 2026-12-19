@@ -190,7 +190,7 @@ Request:
 | --- | --- | --- |
 | `wake_word` | optional `bool` | Turns wake word detection on or off. |
 | `wake_sensitivity` | optional `uint32` | The wake word sensitivity, 0 to 100. A value above 100 fails with `invalid_argument`. |
-| `led_brightness` | optional `uint32` | The brightness of everything the ring shows, the ring light included, 0 to 100. Home Assistant shows it as **LED brightness**. A value above 100 fails with `invalid_argument`. |
+| `led_brightness` | optional `uint32` | The brightness of everything the ring shows, the ring light included, 10 to 100. Home Assistant shows it as **LED brightness**. A value below 10 or above 100 fails with `invalid_argument`. |
 | `wake_words` | [`WakeWordIds`](#wakewordids) | The ids of the active wake words: at most two ids from `Status.wake_word.available`, without repeats, each one a word that can listen. An unknown or repeated id, a word with an error, or more than two ids fails with `invalid_argument`. The call fails with `failed_precondition` while Home Assistant is connected in Home Assistant mode: it chooses the wake words then. |
 | `friendly_name` | optional `string` | The name that Home Assistant shows: 1 to 64 characters (at most 200 bytes), without control characters. The satellite trims it. An empty or too long name fails with `invalid_argument`. Home Assistant reads the name when it next connects: the satellite makes it reconnect once no request, reply, announcement, music or timer alarm plays. |
 | `wake_sound` | optional `bool` | Turns the chime when listening starts on or off. |
@@ -3135,7 +3135,7 @@ Runtime settings, persisted on the satellite and shared with Home Assistant.
 | --- | --- | --- |
 | `wake_word` | `bool` | Wake word detection is on. |
 | `wake_sensitivity` | `uint32` | The wake word sensitivity, 0 to 100. A higher value wakes more easily. |
-| `led_brightness` | `uint32` | The brightness of everything the ring shows, the ring light included, 0 to 100. Home Assistant shows it as **LED brightness**. |
+| `led_brightness` | `uint32` | The brightness of everything the ring shows, the ring light included, 10 to 100. Home Assistant shows it as **LED brightness**. |
 | `wake_words` | repeated `string` | The ids of the active wake words, at most two, in Home Assistant's order. |
 | `friendly_name` | `string` | The name that Home Assistant shows. |
 | `default_name` | `bool` | Nobody chose a name yet, so `friendly_name` is the model and the last three bytes of the MAC address, such as `Echo Dot 2a914e`. |

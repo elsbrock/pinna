@@ -215,7 +215,9 @@ async def test_numbers(client, demo):
     for name, (oid, unit, icon) in expected.items():
         n = nums[name]
         assert (n.object_id, n.unit_of_measurement, n.icon) == (oid, unit, icon)
-        assert (n.min_value, n.max_value, n.step) == (0.0, 100.0, 1.0)
+        # The ring can't be turned dark: it shows that the satellite listens.
+        lowest = 10.0 if name == "LED brightness" else 0.0
+        assert (n.min_value, n.max_value, n.step) == (lowest, 100.0, 1.0)
         assert n.entity_category == EntityCategory.CONFIG
         assert n.mode == NumberMode.SLIDER
 

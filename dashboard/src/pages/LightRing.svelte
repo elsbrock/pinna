@@ -74,8 +74,9 @@
       <Slider
         label="Brightness"
         value={set.ledBrightness}
+        min={10}
         disabled={!live}
-        hint="How bright the ring is in every state."
+        hint="How bright the ring is in every state. It can't be off, because it shows when the satellite listens."
         commit={(v) => device.updateSettings({ ledBrightness: v })}
       />
     </div>

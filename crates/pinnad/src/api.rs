@@ -1242,7 +1242,11 @@ impl DeviceService for DeviceApi {
             mode,
             wake_word: request.wake_word,
             wake_sensitivity: percent("wake_sensitivity", request.wake_sensitivity)?,
-            led_brightness: percent("led_brightness", request.led_brightness)?,
+            led_brightness: request
+                .led_brightness
+                .map(crate::checks::led_brightness)
+                .transpose()
+                .map_err(ConnectError::invalid_argument)?,
             wake_words,
             friendly_name,
             hostname,
@@ -3095,14 +3099,16 @@ mod tests {
             (70, 40, false)
         );
 
-        let err = c
-            .update_settings(pinna_api::UpdateSettingsRequest {
-                led_brightness: Some(101),
-                ..Default::default()
-            })
-            .await
-            .unwrap_err();
-        assert_eq!(err.code, connectrpc::ErrorCode::InvalidArgument);
+        for refused in [0, 9, 101] {
+            let err = c
+                .update_settings(pinna_api::UpdateSettingsRequest {
+                    led_brightness: Some(refused),
+                    ..Default::default()
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, connectrpc::ErrorCode::InvalidArgument);
+        }
         assert_eq!(settings(status(&c).await).led_brightness, 40);
     }
 

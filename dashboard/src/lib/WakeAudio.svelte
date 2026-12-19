@@ -28,7 +28,7 @@
   const clips = $derived([...(kept?.wakes ?? [])].reverse());
   const live = $derived(device.link === "live");
   const now = $derived(new Date(device.now));
-  const paused = $derived({ muted: !!s?.muted, ringBrightness: s?.settings?.ledBrightness ?? 100 });
+  const muted = $derived(!!s?.muted);
   const passwordSet = $derived(security.state?.passwordSet);
   const ends = $derived(kept && !kept.waitingForClock ? endsAt(kept, device.receivedAt, now) : "");
 
@@ -101,7 +101,7 @@
   <SwitchRow
     id="keep-wake-audio"
     label="Keep the audio of wakes"
-    hint={keepHint(kept, paused, device.receivedAt, now)}
+    hint={keepHint(kept, muted, device.receivedAt, now)}
     checked={!!kept}
     disabled={!live || !passwordSet}
     busy={stage !== "idle"}

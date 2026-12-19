@@ -63,19 +63,16 @@ const on = (n: number, more = {}) => ({
   ...more,
 });
 
-const open = { muted: false, ringBrightness: 100 };
-
 test("the hint says until when, and why no new wakes are kept", () => {
-  const hint = (k?: ReturnType<typeof on>, paused = {}) => keepHint(k, { ...open, ...paused }, at.getTime(), at);
+  const hint = (k?: ReturnType<typeof on>, muted = false) => keepHint(k, muted, at.getTime(), at);
   assert.match(hint(), /train your own wake word.*press Action/);
   assert.equal(hint(on(0)), "On until 26 Dec 21:44. Then it turns off and deletes the audio.");
-  assert.match(hint(on(2), { muted: true }), /^The microphones are off, so no new wakes are kept\. On until 26 Dec/);
-  assert.match(hint(on(2), { ringBrightness: 0 }), /^The ring's brightness is 0, so no new wakes are kept\. On until/);
+  assert.match(hint(on(2), true), /^The microphones are off, so no new wakes are kept\. On until 26 Dec/);
   assert.equal(hint(on(0, { waitingForClock: true })), "Waiting for the time. Nothing is kept until then.");
 });
 
 test("the Overview says how many wakes are kept and when they are deleted", () => {
-  const line = (k?: ReturnType<typeof on>, paused = {}) => keptLine(k, { ...open, ...paused }, at.getTime(), at)?.text;
+  const line = (k?: ReturnType<typeof on>, muted = false) => keptLine(k, muted, at.getTime(), at)?.text;
   assert.equal(line(), undefined);
   assert.equal(line(on(0)), "Nothing is kept yet. It turns off on 26 Dec 21:44.");
   assert.equal(line(on(0, { secondsLeft: 60 })), "Nothing is kept yet. It turns off at 21:45.");
@@ -84,12 +81,12 @@ test("the Overview says how many wakes are kept and when they are deleted", () =
     "1 wake is kept. The audio is deleted on 26 Dec 21:44, or when the satellite restarts.",
   );
   assert.match(line(on(12))!, /^12 wakes are kept\./);
-  assert.match(line(on(1), { muted: true })!, /^The microphones are off, so no new wakes are kept\. 1 wake is kept\./);
+  assert.match(line(on(1), true)!, /^The microphones are off, so no new wakes are kept\. 1 wake is kept\./);
 });
 
 test("extending doesn't keep a wake for longer than 7 days", () => {
   const old = { ...wake(), unixMs: BigInt(at.getTime() - 5 * 86_400_000) };
-  const line = (wakes: ReturnType<typeof wake>[]) => keptLine(on(0, { wakes }), open, at.getTime(), at)?.text;
+  const line = (wakes: ReturnType<typeof wake>[]) => keptLine(on(0, { wakes }), false, at.getTime(), at)?.text;
   assert.equal(line([old]), "1 wake is kept. The audio is deleted on 21 Dec 21:44, or when the satellite restarts.");
   assert.equal(
     line([old, wake()]),
