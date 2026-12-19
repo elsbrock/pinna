@@ -25,7 +25,7 @@ at 0. Builds on ADR 0005.
 ## Decision
 
 - **Owners never edit a file.** Every setting an owner needs is on the dashboard. `pinnad.toml`, the image's and the local one, is for developers: backends, ports, capture gain, LED driver limits and first-boot defaults. The docs stop sending owners there. The dashboard never writes it.
-- **Settings the dashboard manages go into `settings.toml`.** A value there wins over `pinnad.toml`'s for the same thing. The settings this ADR adds, and the wake words, are optional in the file: a missing key means the `pinnad.toml` value, so a `settings.toml` written by an older image keeps the developer's choice. The older ones (volume, sensitivity, brightness, switches) are always written; `pinnad.toml` gives them only when no `settings.toml` exists.
+- **Settings the dashboard manages go into `settings.toml`.** A value there wins over `pinnad.toml`'s for the same thing. The settings this ADR adds, and the wake words, are optional in the file: a missing key means the `pinnad.toml` value, so a `settings.toml` written by an older image keeps the developer's choice. Missing wake words mean Alexa on a satellite in use whose own `pinnad.toml` names no word ([ADR 0013](0013-wake-words.md), 2026-12-19). The older ones (volume, sensitivity, brightness, switches) are always written; `pinnad.toml` gives them only when no `settings.toml` exists.
 - **Typed fields, not key/value.**
   - Each setting is an optional field on `UpdateSettingsRequest` and a field on `Settings`, documented with its range.
   - pinnad checks the value and rejects a bad one with `InvalidArgument` and a sentence the dashboard can show.

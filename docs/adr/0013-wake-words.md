@@ -2,7 +2,8 @@
 
 Status: proposed (2026-11-15), accepted in part (2026-11-17), amended (2026-11-19): an uploaded model
 is tested in a separate process, on silence, noise and time, and Home Assistant reconnects after a
-word is added or removed. Amends ADR 0007; builds on ADR 0005.
+word is added or removed. Amended 2026-12-19: a new satellite listens for Okay Nabu, not Alexa.
+Amends ADR 0007; builds on ADR 0005.
 
 Built: several words with at most two active, the built-in table, `wake_words`
 in `settings.toml`, the dashboard choosing only while Home Assistant isn't
@@ -66,6 +67,24 @@ Assistant community's wake word collection read 16 (2026-11-19).
     no Assist satellite and so no dropdowns ([ADR 0017](0017-standalone-mode.md)).
 - **`[wake]` in `pinnad.toml` gives the first-boot word.** `keyword`, `id` and `phrase` keep their meaning
   for that word, so existing overrides still parse.
+- **A new satellite listens for Okay Nabu** (2026-12-19; Alexa before).
+  - Alexa wakes by mistake far more often while a TV plays. On 7.5 hours of TV audio at the default
+    threshold of 0.55, an owner counted 5.58 false wakes an hour for Alexa, and 0.40 each for Hey Jarvis
+    and Hey Mycroft (discussion #3, 2026-12-14). Okay Nabu wasn't in that count; it is the word that
+    works better on the project owner's own Echos.
+  - It is also Home Assistant's default, and one of the three words whose wakes Home Assistant can check
+    (ADR 0049), so that check works on a new satellite without choosing another word first.
+  - **A satellite already in use keeps Alexa.** One whose owner never chose a word has none saved, and
+    would stop answering to "Alexa" after an update. So without a saved word, a satellite that has a
+    `settings.toml` or an `update-check` file (pinnad writes that one on every satellite once the clock is
+    set) keeps listening for Alexa until someone chooses. A `[wake]` word other than the default still
+    wins, and so does any word that the satellite's own `pinnad.toml` names. A satellite in use whose clock
+    was never set and whose settings never changed has neither file, and gets Okay Nabu.
+  - A satellite whose `settings.toml` can't be read, or was deleted by hand, has lost its word and counts
+    as in use, so it listens for Alexa.
+  - A new satellite saves its word at the first start, so the next start doesn't take it for an old one.
+    That also saves the first-boot volume and sensitivity, as any other change of a setting does. A
+    factory reset clears `/var/lib/pinna`, so the satellite is new again.
 - **Built-in words are a table in pinnad** (id, phrase, file). A word whose file is missing isn't offered.
 - **Custom words come from the dashboard.**
   - `AddWakeWord` stores the model in `/var/lib/pinna/wakewords/` with an `index.toml` (id, phrase, file,
