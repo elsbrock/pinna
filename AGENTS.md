@@ -70,8 +70,11 @@ Nix is recommended, not required. `nix develop` provides every tool that
 
 ## Testing
 
-Run `just check` on every change. Then run the tests that cover what you
-changed:
+While you work, check only the crates you touched: `cargo fmt --all`,
+`cargo clippy -p <crate> --all-targets -- -D warnings` and
+`cargo test -p <crate>`. Run `just check` once, on the rebased branch right
+before it lands (`/herdr:merge` does this), not after every change. Also run
+the tests that cover what you changed, once each when the change is ready:
 
 | You changed | Also run |
 | --- | --- |
