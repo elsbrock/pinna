@@ -1,10 +1,11 @@
 <!-- One slot of a standalone request: its connection and its model, or for
      text-to-speech its voice. Saving checks it with the provider first; a
-     check never sends a prompt. The brain has Advanced settings, and
-     text-to-speech plays a sample. -->
+     check never sends a prompt. The brain and text-to-speech have Advanced
+     settings, and text-to-speech plays a sample. -->
 <script lang="ts">
   import { assistant } from "../../lib/assistant.svelte.ts";
   import {
+    chars,
     connectionAddress,
     errorSlot,
     failureText,
@@ -14,11 +15,26 @@
     servesSlot,
     slotLines,
     slotName,
+    TTS_FORMAT,
+    TTS_FORMAT_OPTIONS,
+    TTS_INSTRUCTIONS_MAX,
+    TTS_SPEED_MAX,
+    TTS_SPEED_MIN,
+    TTS_SPEED_STEP,
+    TTS_SPEED_NORMAL,
+    ttsOptionsEqual,
+    ttsInstructionsCanSave,
+    ttsLoadedSpeed,
+    ttsOptionsOf,
+    ttsSpeed,
+    ttsSpeedText,
   } from "../../lib/assistant.ts";
   import { device } from "../../lib/device.svelte.ts";
   import Group from "../../lib/Group.svelte";
   import Dropdown from "../../lib/Dropdown.svelte";
   import Icon from "../../lib/Icon.svelte";
+  import InstructionsField from "../../lib/InstructionsField.svelte";
+  import Slider from "../../lib/Slider.svelte";
   import SuggestInput from "../../lib/SuggestInput.svelte";
   import BrainAdvanced from "./BrainAdvanced.svelte";
 
@@ -50,16 +66,30 @@
   let connection = $state("");
   let model = $state("");
   let speechModel = $state("");
+  let speed = $state(TTS_SPEED_NORMAL);
+  let format = $state(String(TTS_FORMAT.mp3));
+  let instructions = $state("");
   $effect(() => {
     if (touched) return;
     connection = choice?.connection ?? options[0]?.id ?? "";
     model = choice?.model ?? "";
     speechModel = choice?.speechModel ?? "";
+    const stored = ttsOptionsOf(choice?.tts);
+    // Keep an off-step stored speed as it is. The slider steps only when the
+    // owner moves it, so a voice-only save doesn't round 137 to 135.
+    speed = ttsLoadedSpeed(choice?.tts);
+    format = String(stored.format);
+    instructions = stored.instructions;
   });
   const edited = () => {
     touched = true;
     error = null;
   };
+  function setSpeed(value: number) {
+    speed = ttsSpeed(value);
+    touched = true;
+    error = null;
+  }
   const preset = $derived(presetOf(connection));
   // ElevenLabs takes a voice's ID, which nobody can read: the list shows the
   // names. Its speech-to-text models are Scribe's, which it doesn't list.
@@ -74,11 +104,22 @@
   });
   // A preset that names its own model (OpenClaw) takes none.
   const fixedModel = $derived(slot.key === "brain" ? (presetOf(connection)?.model ?? "") : "");
+  const ttsTake = $derived(slot.key === "tts" && !!preset?.ttsAdvanced);
+  const ttsDraft = $derived({
+    speedPercent: speed,
+    format: Number(format),
+    instructions,
+  });
+  const ttsSame = $derived(slot.key !== "tts" || ttsOptionsEqual(choice?.tts, ttsDraft));
+  const storedInstructions = $derived(ttsOptionsOf(choice?.tts).instructions);
+  const instructionsCanSave = $derived(ttsInstructionsCanSave(instructions, storedInstructions));
+  const instructionsOverLimit = $derived(!instructionsCanSave);
   const unchanged = $derived(
     !!choice &&
       choice.connection === connection &&
       choice.model === model.trim() &&
-      choice.speechModel === speechModel.trim(),
+      choice.speechModel === speechModel.trim() &&
+      ttsSame,
   );
   const id = $derived(`slot-${slot.key}`);
 
@@ -102,6 +143,7 @@
       connection,
       fixedModel ? "" : model.trim(),
       slot.key === "tts" ? speechModel.trim() : "",
+      slot.key === "tts" ? { speedPercent: speed, format: Number(format), instructions } : undefined,
     );
     checking = false;
     if (!error) touched = false;
@@ -122,6 +164,7 @@
   }
 
   let advanced = $state(false);
+  let ttsOpen = $state(false);
 </script>
 
 <Group title={slot.name}>
@@ -238,12 +281,77 @@
         <button
           class="pn-btn pn-btn-primary"
           type="submit"
-          disabled={!live || assistant.busy || !connection || (!fixedModel && !model.trim())}
+          disabled={!live ||
+            assistant.busy ||
+            !connection ||
+            (!fixedModel && !model.trim()) ||
+            (ttsTake && instructionsOverLimit)}
         >
           {checking ? "Checking…" : unchanged ? "Check again" : "Save and check"}
         </button>
       </div>
     </form>
+  {/if}
+
+  {#if ttsTake}
+    <button
+      class="pn-row"
+      type="button"
+      aria-expanded={ttsOpen}
+      aria-controls="tts-advanced"
+      onclick={() => (ttsOpen = !ttsOpen)}
+    >
+      <span class="pn-row-text">
+        <span class="pn-row-label">Advanced</span>
+        <span class="pn-row-hint">How fast the voice speaks, the audio format, and how it should deliver the words</span>
+      </span>
+      <Icon name={ttsOpen ? "chevron-down" : "chevron-right"} class="pn-icon pn-row-chev" />
+    </button>
+    {#if ttsOpen}
+      <div id="tts-advanced" role="group" aria-label="Text-to-speech Advanced settings">
+        <div class="pn-row tts-pair">
+          <div class="tts-pair-col">
+            <label class="pn-row-label" for="tts-format">Format</label>
+            <Dropdown
+              id="tts-format"
+              value={format}
+              options={[...TTS_FORMAT_OPTIONS]}
+              disabled={!live}
+              choose={(v) => {
+                format = v;
+                touched = true;
+                error = null;
+              }}
+            />
+          </div>
+          <Slider
+            label="Speed"
+            min={TTS_SPEED_MIN}
+            max={TTS_SPEED_MAX}
+            step={TTS_SPEED_STEP}
+            value={speed}
+            format={ttsSpeedText}
+            disabled={!live}
+            preview={(v) => {
+              if (v !== null) setSpeed(v);
+            }}
+            commit={async (v) => setSpeed(v)}
+          />
+        </div>
+        <div class="pn-row is-stack tts-instructions">
+          <InstructionsField
+            id="tts-instructions"
+            label="Delivery instructions"
+            bind:value={instructions}
+            max={TTS_INSTRUCTIONS_MAX}
+            hint="Additional instructions to control the voice of the generated audio. Some services ignore or refuse that."
+            disabled={!live}
+            allowOver={ttsTake && instructionsCanSave && chars(instructions) > TTS_INSTRUCTIONS_MAX}
+            oninput={edited}
+          />
+        </div>
+      </div>
+    {/if}
   {/if}
 
   {#if slot.key === "tts"}
@@ -331,5 +439,33 @@
   .is-danger {
     color: var(--danger);
     font-weight: 650;
+  }
+  .tts-pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+    gap: var(--space-4);
+  }
+  .tts-pair :global(.pn-select-wrap) {
+    align-self: stretch;
+    width: 100%;
+    max-width: none;
+  }
+  .tts-pair :global(.pn-select) {
+    width: 100%;
+  }
+  .tts-pair-col {
+    display: grid;
+    grid-template-rows: 32px auto;
+    gap: 6px;
+    min-width: 0;
+  }
+  .tts-instructions :global(.pn-field) {
+    width: 100%;
+  }
+  @media (max-width: 640px) {
+    .tts-pair {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 </style>
