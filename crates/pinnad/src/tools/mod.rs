@@ -1514,7 +1514,7 @@ impl DeviceTools {
 mod tests {
     use std::collections::{BTreeMap, HashSet};
 
-    use pinna_assist::config::{AssistConfig, Connection, SlotConfig};
+    use pinna_assist::config::{AssistConfig, Connection, SlotConfig, TtsOptions};
     use pinna_assist::pipeline::Pipeline;
     use pinna_assist::presets::PresetId;
     use pinna_assist::secrets::Secrets;
@@ -2399,6 +2399,7 @@ mod tests {
                 model: model.into(),
                 checked: 1,
                 speech_model: None,
+                tts: TtsOptions::default(),
             })
         };
         cfg.stt = slot("whisper-1");
