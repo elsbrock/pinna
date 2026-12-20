@@ -8,7 +8,8 @@ server may have a credential that pinnad sends in a header. Amended 2026-12-01: 
 silence that ends a request. Amended 2026-12-02: the brain may search the web through its own
 service. Amended 2026-12-04: the end-of-speech noise floor follows noise that grows louder, a short
 burst no longer restarts the silence, and each listen logs the levels that a threshold relative to the
-talker would use.
+talker would use. Amended 2026-12-15: text-to-speech has Advanced settings for the OpenAI-compatible
+protocol.
 
 ## Context
 
@@ -139,6 +140,24 @@ talker would use.
   `gpt-6-luna` calls tools over Chat Completions only with `none`. A brain request that fails with 400 on
   that protocol names the setting. Anthropic's and Gemini's thinking controls differ per model and are
   not offered yet.
+- **Text-to-speech has Advanced settings of its own**, for the OpenAI-compatible protocol only.
+  - The speed is 25 to 400 percent, 100 by default; the dashboard offers 50 to 200 in steps of 5.
+    The format is stored with the full OpenAI enum underneath, while only MP3 is accepted today.
+    Delivery instructions are at most 4,096 characters, Unicode and line breaks included; the
+    dashboard caps its field at 500 and keeps a longer stored value unchanged until it is edited.
+  - The adapter sends the speed only when it isn't 100 percent and the delivery instructions only when
+    they aren't empty; `response_format` is always sent, and only MP3 is supported. Some services ignore
+    or refuse the speed or instructions; Save-and-check is how the owner finds out.
+  - The dashboard offers them under Text-to-speech when the preset speaks OpenAI's API
+    (`Preset.tts_advanced`). Not available in UI when the protocol is incompatible. The settings
+    remain stored when the slot uses another protocol.
+  - The defaults reproduce the pre-feature request: absent options are 100 percent, MP3 and an empty
+    instruction string, and a request with the defaults omits speed and instructions. Old saved voices
+    and `standalone.toml` files keep working after an update without a new check. They need no new
+    RPC: they travel with the slot's own save. Save-and-check is the guard, and a failed check keeps
+    the old slot and its options.
+  - The acknowledgment hashes the options only for an OpenAI voice and only when they aren't the
+    defaults, so its cached file keeps its name. Options don't change a reminder's existing recording.
 - **A local server's address is the computer it runs on.** For Ollama, LM Studio and Hermes the owner
   enters a name or address, with or without a scheme, port or path; the preset fills in what is missing
   (`192.168.1.5` becomes `http://192.168.1.5:11434/v1` for Ollama). OpenClaw's gateway has no fixed
