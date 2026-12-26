@@ -646,10 +646,24 @@ const assistantView: Assistant = create(AssistantSchema, {
   ready: true,
   connections: [
     { id: "openai", preset: "openai", baseUrl: "https://api.openai.com/v1", revision: 1n, keySet: true, keyLast4: "9f3a" },
+    {
+      id: "custom",
+      preset: "custom",
+      baseUrl: "http://192.168.1.50:8000/v1",
+      revision: 1n,
+      keySet: false,
+      keyLast4: "",
+    },
   ],
   stt: { connection: "openai", model: "whisper-1", ready: true },
   brain: { connection: "openai", model: "gpt-4o-mini", ready: true },
-  tts: { connection: "openai", model: "alloy", ready: true, speechModel: "tts-1" },
+  tts: {
+    connection: "openai",
+    model: "alloy",
+    ready: true,
+    speechModel: "tts-1",
+    tts: { speedPercent: 100, format: 1, instructions: "Speak warmly." },
+  },
   brainOverride: { delegation: Delegation.UNSPECIFIED, history: History.UNSPECIFIED, reasoning: Reasoning.UNSPECIFIED },
   language: "English",
   place: { name: "Berlin", latitude: 52.52, longitude: 13.405, timeZone: "Europe/Berlin" },
@@ -659,12 +673,27 @@ const assistantView: Assistant = create(AssistantSchema, {
   ack: { enabled: true, phrase: "One moment." },
   stations: [{ name: "Radio Eins", url: "https://radioeins.example/stream" }],
   presets: [
-    { id: "openai", baseUrl: "https://api.openai.com/v1", stt: true, brain: true, tts: true, model: "gpt-4o-mini" },
-    { id: "openrouter", baseUrl: "https://openrouter.ai/api/v1", brain: true, model: "openai/gpt-4o-mini", webSearch: true },
-    { id: "anthropic", baseUrl: "https://api.anthropic.com", brain: true, webSearch: true },
-    { id: "elevenlabs", baseUrl: "https://api.elevenlabs.io", stt: true, tts: true },
-    { id: "ollama", baseUrl: "http://<host>:11434/v1", brain: true, thinking: true },
-    { id: "custom", baseUrl: "" },
+    {
+      id: "openai",
+      baseUrl: "https://api.openai.com/v1",
+      stt: true,
+      brain: true,
+      tts: true,
+      model: "gpt-4o-mini",
+      ttsAdvanced: true,
+    },
+    {
+      id: "openrouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      brain: true,
+      model: "openai/gpt-4o-mini",
+      webSearch: true,
+      ttsAdvanced: false,
+    },
+    { id: "anthropic", baseUrl: "https://api.anthropic.com", brain: true, webSearch: true, ttsAdvanced: false },
+    { id: "elevenlabs", baseUrl: "https://api.elevenlabs.io", stt: true, tts: true, ttsAdvanced: false },
+    { id: "ollama", baseUrl: "http://<host>:11434/v1", brain: true, thinking: true, ttsAdvanced: false },
+    { id: "custom", baseUrl: "", stt: true, brain: true, tts: true, ttsAdvanced: true },
   ],
   voiceRules: "Answer in one or two short sentences, in plain words, without lists or markdown.",
   deviceTools: [
@@ -1015,11 +1044,18 @@ const assistant: Partial<ServiceImpl<typeof AssistantService>> = {
     const slot =
       req.slot === AssistantSlot.STT ? "stt" : req.slot === AssistantSlot.BRAIN ? "brain" : req.slot === AssistantSlot.TTS ? "tts" : null;
     if (slot) {
+      // `fail` is a deterministic refusal for trying the page: the
+      // satellite keeps the slot it had.
+      if (slot === "tts" && req.model.trim().toLowerCase() === "fail") {
+        throw new ConnectError("The voice service can't be reached.", Code.FailedPrecondition);
+      }
       assistantView[slot] = create(SlotChoiceSchema, {
         connection: req.connection,
         model: req.model,
         speechModel: req.speechModel,
         ready: true,
+        // An absent message uses the defaults, as the satellite does.
+        tts: req.tts ?? { speedPercent: 100, format: 1, instructions: "" },
       });
     }
     return assistantReply();

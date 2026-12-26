@@ -247,6 +247,25 @@ enum Reasoning {
   REASONING_HIGH = 4;
 }
 
+// The audio format of a text-to-speech service, per OpenAI API specifications.
+// Only MP3 is supported for now.
+enum TtsFormat {
+  // No format. MP3.
+  TTS_FORMAT_UNSPECIFIED = 0;
+  // MP3.
+  TTS_FORMAT_MP3 = 1;
+  // WAV.
+  TTS_FORMAT_WAV = 2;
+  // PCM.
+  TTS_FORMAT_PCM = 3;
+  // Opus.
+  TTS_FORMAT_OPUS = 4;
+  // AAC.
+  TTS_FORMAT_AAC = 5;
+  // FLAC.
+  TTS_FORMAT_FLAC = 6;
+}
+
 // The whole standalone setup, as every edit returns it.
 message Assistant {
   // All three slots are ready: standalone mode can be switched on.
@@ -339,6 +358,23 @@ message SlotChoice {
   // Text-to-speech only: the model that speaks the voice; empty is the
   // preset's (`Preset.tts_model`).
   string speech_model = 4;
+  // Text-to-speech only: the Advanced settings. Absent is the defaults.
+  TtsOptions tts = 5;
+}
+
+// Text-to-speech Advanced settings. Not available in the UI when the protocol
+// is incompatible.
+message TtsOptions {
+  // The speaking speed in percent, 25 to 400. 0 or absent is 100. The
+  // dashboard offers 50 to 200. Speed 100 isn't sent to the service.
+  uint32 speed_percent = 1;
+  // The audio format. Unspecified is MP3. The format is always sent to the
+  // service; only MP3 is supported.
+  TtsFormat format = 2;
+  // Additional instructions to control the voice of the generated audio, at
+  // most 4,096 characters. Unicode and line breaks are allowed. Some services
+  // ignore or refuse them. Empty instructions aren't sent.
+  string instructions = 3;
 }
 
 // The brain's Advanced settings. Each one unset keeps the preset's.
@@ -578,6 +614,9 @@ message Preset {
   // Its brain can search the web when the owner turns on the web_search
   // tool. Anthropic searches itself; OpenRouter searches with Exa.
   bool web_search = 10;
+  // Its text-to-speech uses the OpenAI-compatible protocol, so it takes the
+  // Advanced settings.
+  bool tts_advanced = 11;
 }
 
 // One of the satellite's own tools.
@@ -673,6 +712,8 @@ message SetSlotRequest {
   // Text-to-speech only: the model that speaks the voice; empty is the
   // preset's. Checked with the voice.
   string speech_model = 4;
+  // Text-to-speech only: the Advanced settings. Absent is the defaults.
+  TtsOptions tts = 5;
 }
 
 message SetSlotResponse {
