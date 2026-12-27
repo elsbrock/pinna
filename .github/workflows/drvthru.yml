@@ -1,0 +1,29 @@
+name: Build on drvthru
+
+# A trial: builds the dashboard on drvthru and shows the result beside the
+# pull request. Only for this repository's branch ci/drvthru; ci.yml stays the
+# check that counts.
+on:
+  pull_request:
+jobs:
+  build:
+    if: github.head_ref == 'ci/drvthru' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # lets the job ask GitHub for its identity
+      statuses: write # lets it show each output beside a pull request
+    env:
+      DRVTHRU_CI: 'https://drvthru.iodev.org/ci/v6.tar.gz?narHash=sha256-sSOYJz7TjSiZVvP1ZjBBric1nBdypbQErxxtpTDJY1A%3D'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - name: Connect to drvthru
+        run: nix run "$DRVTHRU_CI" -- https://drvthru.iodev.org demo
+      - name: Build
+        run: nix run "$DRVTHRU_CI#build" -- .#dashboard
+      - name: Summary
+        if: ${{ !cancelled() }} # also when a build failed
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # sets the commit statuses
+        run: nix run "$DRVTHRU_CI#summary" -- .#dashboard
