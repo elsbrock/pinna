@@ -5,6 +5,9 @@ name: Build on drvthru
 # check that counts.
 on:
   pull_request:
+concurrency: # a new push to a pull request cancels the older run
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
   build:
     if: github.head_ref == 'ci/drvthru' && github.event.pull_request.head.repo.full_name == github.repository
@@ -14,10 +17,13 @@ jobs:
       id-token: write # lets the job ask GitHub for its identity
       statuses: write # lets it show each output beside a pull request
     env:
-      DRVTHRU_CI: 'https://drvthru.iodev.org/ci/v6.tar.gz?narHash=sha256-sSOYJz7TjSiZVvP1ZjBBric1nBdypbQErxxtpTDJY1A%3D'
+      DRVTHRU_CI: 'https://drvthru.iodev.org/ci/v8.tar.gz?narHash=sha256-OOzAVgbRdfD9e0%2BIrP9wV4IGDgG4eGKL%2FZwQL3vWc0k%3D'
     steps:
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v32
+      # Only in this job's checkout, so that ci.yml has nothing new to build.
+      - name: Change a comment, so that the dashboard is built anew
+        run: echo "// run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT" >> dashboard/src/main.ts
       - name: Connect to drvthru
         run: nix run "$DRVTHRU_CI" -- https://drvthru.iodev.org demo
       - name: Build
