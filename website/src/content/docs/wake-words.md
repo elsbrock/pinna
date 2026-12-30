@@ -72,6 +72,8 @@ To get a model:
   your browser, and gives you a `.tflite` and an `.onnx` file. The guide's
   last steps add the word to Home Assistant's openWakeWord add-on. To use
   the word on the satellite, add it here instead.
+- Train your own without Google Colab: see
+  [Train on your own computer](#train-on-your-own-computer).
 
 1. Open **Voice & sound > Wake words**.
 2. Under **Add a wake word**, enter the **Phrase**: the phrase the model was
@@ -268,7 +270,8 @@ score, such as `pinna-6d484b-custom_hey_alisa-2026-12-19-214413-0.87.wav`.
    folders of the model: put the real wakes in `positive_train`, and the false
    ones in `negative_train`. The Colab notebook that
    [Add your own wake word](#add-your-own-wake-word) links to has no step for
-   your own clips, so you have to change it or run `train.py` yourself.
+   your own clips, so you have to change it or
+   [run `train.py` yourself](#train-on-your-own-computer).
 3. Keep your old model file, in case the new model is worse: the satellite
    deletes its copy in the next step.
 4. Remove the word on the **Wake words** page,
@@ -290,6 +293,187 @@ Google: ask the people you can hear in them first.
   then, you can't turn the setting on either.
 - A new dashboard password, removing the password, and **Sign out everywhere**
   turn the setting off and delete the audio.
+
+## Train on your own computer
+
+openWakeWord's training script, `train.py`, also runs without Google Colab. It
+needs no graphics card, and your recordings stay on your computer. You need:
+
+- a Linux computer with an x86-64 processor, Python 3.13, `git` and `curl`. On
+  Debian 13, install them with `sudo apt install python3-venv git curl`
+- about 25 GB of free disk space, of which 17 GB are training data
+- about 10 GB of free memory
+
+These steps were tested in December 2026 on Debian 13, with openWakeWord at
+commit `368c037` and piper-sample-generator 3.2.0. Every command runs on your
+computer.
+
+The example trains the phrase "Hey Pinna". For your own phrase, change it in
+the `say` commands and in `target_phrase`, and change `hey_pinna` in
+`prepare.py` and in `model_name`. Choose at least two words, because a short
+name on its own sounds like parts of everyday speech. Keep the phrase under
+about 1.5 seconds: for a longer one, `train.py` makes a model that Pinna can't
+run.
+
+### Install the tools
+
+```sh
+mkdir wakeword && cd wakeword
+git clone https://github.com/dscripka/openWakeWord
+git clone https://github.com/rhasspy/piper-sample-generator
+python3 -m venv .venv
+. .venv/bin/activate
+pip install torch==2.7.1 torchaudio==2.7.1 --index-url https://download.pytorch.org/whl/cpu
+pip install piper-tts==1.3.0 webrtcvad-wheels scipy==1.14.1 acoustics \
+  audiomentations==0.33.0 torch-audiomentations==0.12.0 speechbrain==1.0.3 \
+  torchmetrics==1.5.2 torchinfo mutagen pronouncing deep-phonemizer \
+  onnx onnxruntime scikit-learn requests tqdm pyyaml
+pip install --no-deps -e ./openWakeWord
+python -c "import openwakeword.utils as u; u.download_models(['alexa'])"
+```
+
+Run all the commands below in the `wakeword` folder, and save the files there
+too. In a new terminal, first run `. .venv/bin/activate` in that folder.
+
+Download the voice, the training data and recordings of room echo:
+
+```sh
+curl -L -o piper-sample-generator/models/en_US-libritts_r-medium.pt \
+  https://github.com/rhasspy/piper-sample-generator/releases/download/v2.0.0/en_US-libritts_r-medium.pt
+hf download davidscripka/openwakeword_features --repo-type dataset --local-dir features
+hf download davidscripka/MIT_environmental_impulse_responses --repo-type dataset --local-dir echo
+mkdir background
+```
+
+The training data is licensed for noncommercial use only (CC BY-NC-SA 4.0).
+
+Put WAV files of the sounds in your home into `background`, such as music, a
+fan or the TV. Your phrase must not be in them. If the folder stays empty, the
+training runs without these sounds.
+
+### Create the clips
+
+`train.py` learns from four folders of WAV files. `positive_train` and
+`positive_test` hold your phrase, `negative_train` and `negative_test` hold
+phrases that sound like it. Create them with synthetic voices:
+
+```sh
+cd piper-sample-generator
+say() {
+  python -m piper_sample_generator "$1" --max-samples "$2" --output-dir "../raw/$3" \
+    --model models/en_US-libritts_r-medium.pt --max-speakers 800
+}
+say "hey pinna" 20000 positive_train/1
+say "hey pinna" 2000 positive_test/1
+say "hey anna" 10000 negative_train/1
+say "pinna" 10000 negative_train/2
+say "hey anna" 1000 negative_test/1
+say "pinna" 1000 negative_test/2
+cd ..
+```
+
+Add more negative phrases the same way, each in a folder with its own number.
+The generator names its files `0.wav`, `1.wav` and so on, so a second phrase in
+the same folder overwrites the first. Before you create the clips for another
+phrase, delete the `raw` folder.
+
+For a phrase in another language, use a
+[Piper voice](https://huggingface.co/rhasspy/piper-voices) of that language as
+`--model`: an `.onnx` file, with its `.onnx.json` file next to it. The
+generator's own German voice, `de_DE-mls-medium.pt`, garbles words.
+
+The clips have a sample rate of 22,050 Hz, and `train.py` takes only 16,000 Hz.
+Save this as `prepare.py`, and run `python prepare.py`:
+
+```python
+from pathlib import Path
+import torchaudio
+
+for clip in Path("raw").glob("*/*/*.wav"):
+    audio, rate = torchaudio.load(clip)
+    audio = torchaudio.functional.resample(audio, rate, 16000)
+    target = Path("models/hey_pinna", clip.parts[1], f"{clip.parts[2]}-{clip.name}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    torchaudio.save(target, audio, 16000, encoding="PCM_S", bits_per_sample=16)
+```
+
+If you have recordings of your own, such as the
+[audio of wakes](#train-with-the-audio), copy them into `positive_train` and
+`negative_train` in `models/hey_pinna` now. They must be WAV files with a
+sample rate of 16,000 Hz and at most 2 seconds long: `train.py` cuts a longer
+clip to its first 2 seconds, without a warning. The files in the `train` folder
+of a download fit. Keep a few recordings out of the training, to test the model
+with them.
+
+### Train the model
+
+`train.py` imports a module that piper-sample-generator no longer has, even if
+you created the clips yourself. An empty stand-in is enough:
+
+```sh
+mkdir stub
+echo "def generate_samples(*args, **kwargs): raise NotImplementedError" > stub/generate_samples.py
+```
+
+Save this as `hey_pinna.yml`:
+
+```yaml
+model_name: hey_pinna
+output_dir: models
+piper_sample_generator_path: stub
+target_phrase: ["hey pinna"]
+rir_paths: [echo/16khz]
+background_paths: [background]
+background_paths_duplication_rate: [1]
+augmentation_rounds: 1
+augmentation_batch_size: 16
+feature_data_files:
+  ACAV100M: features/openwakeword_features_ACAV100M_2000_hrs_16bit.npy
+false_positive_validation_data_path: features/validation_set_features.npy
+batch_n_per_class:
+  ACAV100M: 1024
+  positive: 70
+  adversarial_negative: 70
+model_type: dnn
+layer_size: 32
+steps: 50000
+max_negative_weight: 1500
+target_false_positives_per_hour: 0.2
+```
+
+Then mix the clips with echo and background noise, and train:
+
+```sh
+python openWakeWord/openwakeword/train.py --training_config hey_pinna.yml --augment_clips
+python openWakeWord/openwakeword/train.py --training_config hey_pinna.yml --train_model
+```
+
+With about 48,000 clips and 10 threads of an Intel Core Ultra 9 285HX, the two
+steps took about 8 and 10 minutes.
+
+The second command ends with `No module named 'onnx_tf'`. Ignore it: `train.py`
+has already saved the model as `models/hey_pinna.onnx`, and fails only at the
+conversion to `.tflite`, which Pinna doesn't need. A new training overwrites
+that file, so copy a model you want to keep to another folder first.
+[Add the model](#add-your-own-wake-word) to the satellite.
+
+### Pitfalls of train.py
+
+| What happens | Why, and what to do |
+| --- | --- |
+| You added or changed clips, and the model stays the same | `--augment_clips` does nothing if its result from an earlier run exists. It only logs `Openwakeword features already exist`. Add `--overwrite` |
+| `FileNotFoundError`, or a bad model, after `--augment_clips` stopped with an error | The stopped run leaves an incomplete file, and because that file exists, the next run skips the work. Add `--overwrite` after every error |
+| `Clip does not have the correct sample rate!` | A clip in one of the four folders, or a file in `rir_paths`, isn't 16,000 Hz. Convert it as in `prepare.py` |
+| `Format not recognised` | A folder in `rir_paths` holds a file that isn't audio, such as a `README.md`. Use a folder that has only WAV files |
+| `ValueError: high <= 0` | `positive_test` is empty. `train.py` takes the clip length from it, even when it only trains |
+| `augmentation_rounds: 3` doesn't give you more training data | `train.py` stops after as many clips as the folder has files. Create more clips instead |
+| The model misses you often | Lower `max_negative_weight`. It says how much a false wake counts against a missed one. `train.py` doubles it twice during the training, so 1500 ends as 6000. Changing `target_false_positives_per_hour` doesn't prevent that: `train.py` compares it with a fixed number, not with your model |
+| pip fails on TensorFlow | openWakeWord's `full` extra needs TensorFlow 2.8.1, which doesn't exist for Python 3.11 or later. Install the packages as shown above |
+| `cannot import name 'sph_harm'` | SciPy is too new for the `acoustics` package. Install `scipy==1.14.1` |
+
+`train.py` tests the model with synthetic voices and 11 hours of recorded sound,
+not in your room. Use the new word for a few days, and look at **Recent wakes**
+on the [Wake word sensitivity](#tune-the-wake-word) page.
 
 ## What's next
 
