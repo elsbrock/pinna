@@ -1,0 +1,781 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cheezleaus <373728872+Cheezleaus@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 07:30:33 +0800
+Subject: [PATCH] ASoC: mediatek: mt8519: order AFE IRQ setup and check DMA
+ ranges
+
+An IRQ can arrive before the memory interfaces and clocks are ready.
+Drain pending status before requesting the IRQ and register the component
+last. Keep the existing clear masks, skip inactive streams and wait for
+in-flight handlers when detaching a stream. Release power after teardown.
+
+Both Cannoli trees describe the DSP bus. Require a valid mapping and
+check its readback before exposing streams. Translate the entire buffer
+before splitting the start and end into register fields so a carry across
+4 GiB reaches the correct high bit. Reject out-of-range SRAM and DRAM
+buffers and release allocations on range errors.
+---
+ sound/soc/mediatek/mt8519/mt8519-afe-common.h |   6 +-
+ sound/soc/mediatek/mt8519/mt8519-afe-pcm.c    | 363 +++++++++++-------
+ sound/soc/mediatek/mt8519/mt8519-afe-utils.c  |  95 ++++-
+ sound/soc/mediatek/mt8519/mt8519-afe-utils.h  |   1 +
+ 4 files changed, 308 insertions(+), 157 deletions(-)
+
+diff --git a/sound/soc/mediatek/mt8519/mt8519-afe-common.h b/sound/soc/mediatek/mt8519/mt8519-afe-common.h
+index b6bd6f3..40b8ea7 100755
+--- a/sound/soc/mediatek/mt8519/mt8519-afe-common.h
++++ b/sound/soc/mediatek/mt8519/mt8519-afe-common.h
+@@ -263,6 +263,7 @@ enum {
+ struct mt8519_fe_dai_data {
+ 	bool slave_mode;
+ 	bool use_sram;
++	bool dma_allocated;
+ 	unsigned int sram_phy_addr;
+ 	void __iomem *sram_vir_addr;
+ 	unsigned int sram_size;
+@@ -476,10 +477,11 @@ struct mt8519_afe_private {
+ 	int apll_tuner_ref_cnt[MT8519_AFE_APLL_NUM];
+ 	/*
+ 	 * The AFE reaches DRAM over the audio DSP's bus, where DRAM starts
+-	 * at dram_bus_base instead of the CPU's dram_cpu_base. Both 0 when
+-	 * the device tree gives no such window. dsp_bus maps the bus's
++	 * at dram_bus_base instead of the CPU's dram_cpu_base.
++	 * dsp_bus maps the bus's
+ 	 * configuration, which holds the window.
+ 	 */
++	int irq;
+ 	phys_addr_t dram_cpu_base;
+ 	phys_addr_t dram_bus_base;
+ 	void __iomem *dsp_bus;
+diff --git a/sound/soc/mediatek/mt8519/mt8519-afe-pcm.c b/sound/soc/mediatek/mt8519/mt8519-afe-pcm.c
+index 730d474..4d07d4b 100755
+--- a/sound/soc/mediatek/mt8519/mt8519-afe-pcm.c
++++ b/sound/soc/mediatek/mt8519/mt8519-afe-pcm.c
+@@ -1549,40 +1549,71 @@ static int mt8519_irq_fs(struct snd_pcm_substream *substream,
+  * it at probe (adsp_memory_remap_init()); translated addresses on a bus left
+  * as reset played noise on the speaker (C2N6L4, 2026-11-26).
+  */
+-static dma_addr_t mt8519_afe_bus_addr(struct mtk_base_afe *afe, dma_addr_t addr)
++static int mt8519_afe_bus_range(struct mtk_base_afe *afe, u64 addr, u64 bytes,
++				bool sram, u64 *start, u64 *end)
+ {
+-	struct mt8519_afe_private *afe_priv = afe->platform_priv;
+-
+-	if (afe_priv->dram_bus_base && addr >= afe_priv->dram_cpu_base)
+-		return addr - afe_priv->dram_cpu_base + afe_priv->dram_bus_base;
+-	return addr;
++	struct mt8519_afe_private *priv = afe->platform_priv;
++	u64 limit = DMA_BIT_MASK(33);
++	u64 delta;
++
++	if (!bytes || bytes > U32_MAX || addr > limit)
++		return -ERANGE;
++	if (sram) {
++		if (!priv->afe_sram_phy_addr || addr < priv->afe_sram_phy_addr ||
++		    addr + bytes > (u64)priv->afe_sram_phy_addr + priv->afe_sram_size)
++			return -ERANGE;
++	} else {
++		if (!priv->dram_bus_base || addr < priv->dram_cpu_base)
++			return -EINVAL;
++		delta = priv->dram_bus_base - priv->dram_cpu_base;
++		if (delta > limit - addr)
++			return -ERANGE;
++		addr += delta;
++	}
++	if (bytes - 1 > limit - addr)
++		return -ERANGE;
++	*start = addr;
++	*end = addr + bytes - 1;
++	return 0;
+ }
+ 
+-static void mt8519_afe_read_dram_window(struct mtk_base_afe *afe)
++static int mt8519_afe_read_dram_window(struct mtk_base_afe *afe)
+ {
+-	struct mt8519_afe_private *afe_priv = afe->platform_priv;
++	struct mt8519_afe_private *priv = afe->platform_priv;
+ 	struct device_node *np;
+ 	struct resource cpu, bus;
+-	int cpu_idx, bus_idx;
++	int cpu_idx, bus_idx, ret = -EINVAL;
+ 
+-	/* Without the bus's configuration the window can't be set. */
+-	if (!afe_priv->dsp_bus)
+-		return;
++	if (!priv->dsp_bus)
++		return -ENODEV;
+ 	np = of_find_compatible_node(NULL, NULL, "mediatek,mt8519-audio_dsp");
+ 	if (!np)
+-		return;
++		return -ENODEV;
+ 	cpu_idx = of_property_match_string(np, "reg-names", "cpudram");
+ 	bus_idx = of_property_match_string(np, "reg-names", "dspdram");
+-	if (cpu_idx >= 0 && bus_idx >= 0 &&
+-	    !of_address_to_resource(np, cpu_idx, &cpu) &&
+-	    !of_address_to_resource(np, bus_idx, &bus) &&
+-	    bus.start > cpu.start && bus.start - cpu.start <= SZ_256M) {
+-		afe_priv->dram_cpu_base = cpu.start;
+-		afe_priv->dram_bus_base = bus.start;
+-		dev_info(afe->dev, "DRAM at %pa for the CPU is at %pa for the AFE\n",
+-			 &afe_priv->dram_cpu_base, &afe_priv->dram_bus_base);
+-	}
++	if (cpu_idx < 0 || bus_idx < 0)
++		goto out;
++	ret = of_address_to_resource(np, cpu_idx, &cpu);
++	if (ret)
++		goto out;
++	ret = of_address_to_resource(np, bus_idx, &bus);
++	if (ret)
++		goto out;
++
++	/* The DT gives zero-length base markers. EMI_MAP counts 4 KiB pages. */
++	if (!cpu.start || bus.start <= cpu.start || bus.start > DMA_BIT_MASK(33) ||
++	    bus.start - cpu.start > SZ_256M ||
++	    !IS_ALIGNED(bus.start - cpu.start, SZ_4K)) {
++		ret = -EINVAL;
++		goto out;
++	}
++	priv->dram_cpu_base = cpu.start;
++	priv->dram_bus_base = bus.start;
++	dev_info(afe->dev, "DRAM at %pa for the CPU is at %pa for the AFE\n",
++		 &priv->dram_cpu_base, &priv->dram_bus_base);
++out:
+ 	of_node_put(np);
++	return ret;
+ }
+ 
+ /* The DSP bus's DRAM window, as in Amazon's adsp_memory_remap_init(). */
+@@ -1602,9 +1633,9 @@ static int mt8519_afe_set_dram_window(struct mtk_base_afe *afe)
+ 	struct mt8519_afe_private *afe_priv = afe->platform_priv;
+ 	u32 map, remap, emi;
+ 
+-	if (!afe_priv->dram_bus_base)
+-		return 0;
+-	map = (afe_priv->dram_cpu_base + SZ_256M - afe_priv->dram_bus_base) >> 12;
++	if (!afe_priv->dsp_bus || !afe_priv->dram_bus_base)
++		return -ENODEV;
++	map = (SZ_256M - (afe_priv->dram_bus_base - afe_priv->dram_cpu_base)) >> 12;
+ 	writel(1, afe_priv->dsp_bus + MT8519_DSP_BUS_REMAP);
+ 	writel(map, afe_priv->dsp_bus + MT8519_DSP_EMI_MAP);
+ 	remap = readl(afe_priv->dsp_bus + MT8519_DSP_BUS_REMAP);
+@@ -1656,6 +1687,7 @@ static int mt8519_alloc_dmabuf(struct snd_pcm_substream *substream,
+ 
+ 		fe_data->use_sram = true;
+ 	}
++	fe_data->dma_allocated = true;
+ 
+ 	return 0;
+ }
+@@ -1670,6 +1702,9 @@ static int mt8519_free_dmabuf(struct snd_pcm_substream *substream,
+ 	struct mt8519_fe_dai_data *fe_data = &afe_priv->fe_data[dai_id];
+ 	int ret = 0;
+ 
++	if (!fe_data->dma_allocated)
++		return 0;
++	fe_data->dma_allocated = false;
+ 	if (fe_data->use_sram) {
+ 		snd_pcm_set_runtime_buffer(substream, NULL);
+ 	} else {
+@@ -1695,8 +1730,6 @@ int mt8519_afe_fe_startup(struct snd_pcm_substream *substream,
+ 
+ 	dev_dbg(dai->dev, "%s %d\n", __func__, dai->id);
+ 
+-	memif->substream = substream;
+-
+ 	if (memif->data->buffer_bytes_align > 0)
+ 		snd_pcm_hw_constraint_step(substream->runtime, 0,
+ 				   SNDRV_PCM_HW_PARAM_BUFFER_BYTES,
+@@ -1721,10 +1754,12 @@ int mt8519_afe_fe_startup(struct snd_pcm_substream *substream,
+ 	ret = snd_pcm_hw_constraint_integer(runtime,
+ 					    SNDRV_PCM_HW_PARAM_PERIODS);
+ 	if (ret < 0) {
+-		dev_info(afe->dev, "snd_pcm_hw_constraint_integer failed\n");
++		mtk_afe_fe_shutdown(substream, dai);
++		mt8519_afe_disable_main_clk(afe);
+ 		return ret;
+ 	}
+ 
++	WRITE_ONCE(memif->substream, substream);
+ 	return ret;
+ }
+ 
+@@ -1732,9 +1767,13 @@ static void mt8519_afe_fe_shutdown(struct snd_pcm_substream *substream,
+ 	struct snd_soc_dai *dai)
+ {
+ 	struct mtk_base_afe *afe = snd_soc_dai_get_drvdata(dai);
++	struct mt8519_afe_private *priv = afe->platform_priv;
++	struct snd_soc_pcm_runtime *rtd = substream->private_data;
++	int id = snd_soc_rtd_to_cpu(rtd, 0)->id;
+ 
+-	dev_dbg(dai->dev, "%s %d\n", __func__, dai->id);
+-
++	/* Fixed IRQs stay assigned after close. Drain any old PCM reference. */
++	WRITE_ONCE(afe->memif[id].substream, NULL);
++	synchronize_irq(priv->irq);
+ 	mtk_afe_fe_shutdown(substream, dai);
+ 
+ 	mt8519_afe_disable_main_clk(afe);
+@@ -1752,8 +1791,7 @@ static int mt8519_afe_fe_hw_params(struct snd_pcm_substream *substream,
+ 	const struct mtk_base_memif_data *data = memif->data;
+ 	struct mt8519_control_data *ctrl_data = &afe_priv->ctrl_data;
+ 	unsigned int channels = params_channels(params);
+-	int msb_at_bit33 = 0;
+-	int msb2_at_bit33 = 0;
++	u64 start, end;
+ 	int ret, fs = 0;
+ 
+ 	dev_dbg(afe->dev, "%s [%s] rate %u ch %u bit %u period %u-%u\n",
+@@ -1822,12 +1860,15 @@ static int mt8519_afe_fe_hw_params(struct snd_pcm_substream *substream,
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	msb_at_bit33 = upper_32_bits(substream->runtime->dma_addr) ? 1 : 0;
+-	memif->phys_buf_addr = lower_32_bits(mt8519_afe_bus_addr(afe,
+-					     substream->runtime->dma_addr));
++	ret = mt8519_afe_bus_range(afe, substream->runtime->dma_addr,
++				   substream->runtime->dma_bytes,
++				   afe_priv->fe_data[dai_id].use_sram, &start, &end);
++	if (ret) {
++		mt8519_free_dmabuf(substream, dai);
++		return ret;
++	}
++	memif->phys_buf_addr = lower_32_bits(start);
+ 	memif->buffer_size = substream->runtime->dma_bytes;
+-	msb2_at_bit33 =
+-		upper_32_bits(substream->runtime->dma_addr + memif->buffer_size - 1) ? 1 : 0;
+ 
+ 	/* start */
+ 	if (memif->data->reg_ofs_base >= 0)
+@@ -1837,19 +1878,19 @@ static int mt8519_afe_fe_hw_params(struct snd_pcm_substream *substream,
+ 	if ((memif->data->reg_ofs_base + AFE_BASE_END_OFFSET) >= 0)
+ 		regmap_write(afe->regmap,
+ 				 memif->data->reg_ofs_base + AFE_BASE_END_OFFSET,
+-				 memif->phys_buf_addr + memif->buffer_size - 1);
++				 lower_32_bits(end));
+ 
+ 	/* set MSB to 33-bit */
+ 	if ((memif->data->msb_reg) >= 0 && (memif->data->msb_shift) >= 0)
+ 		regmap_update_bits(afe->regmap, memif->data->msb_reg,
+ 			       1 << memif->data->msb_shift,
+-			       msb_at_bit33 << memif->data->msb_shift);
++			       upper_32_bits(start) << memif->data->msb_shift);
+ 
+ 	/* set buf end MSB to 33-bit */
+ 	if ((memif->data->msb2_reg) >= 0 && (memif->data->msb2_shift) >= 0)
+ 		regmap_update_bits(afe->regmap, memif->data->msb2_reg,
+ 			       1 << memif->data->msb2_shift,
+-			       msb2_at_bit33 << memif->data->msb2_shift);
++			       upper_32_bits(end) << memif->data->msb2_shift);
+ 
+ 	/* set channel */
+ 	if (memif->data->mono_shift >= 0) {
+@@ -8346,6 +8387,21 @@ static const struct mtk_base_memif_data memif_data[] = {
+ 	},
+ };
+ 
++static struct snd_pcm_substream *mt8519_afe_stream_active(struct mtk_base_afe_memif *memif)
++{
++	struct snd_pcm_substream *stream = READ_ONCE(memif->substream);
++
++	return stream && stream->runtime && snd_pcm_running(stream) ? stream : NULL;
++}
++
++static void mt8519_afe_period_elapsed(struct mtk_base_afe_memif *memif)
++{
++	struct snd_pcm_substream *stream = mt8519_afe_stream_active(memif);
++
++	if (stream)
++		snd_pcm_period_elapsed(stream);
++}
++
+ static int spdif_in_irq_handler(int irq, void *dev_id)
+ {
+ 	struct mtk_base_afe *afe = dev_id;
+@@ -8355,7 +8411,7 @@ static int spdif_in_irq_handler(int irq, void *dev_id)
+ 
+ 	multi_in->current_irq_count++;
+ 	if (multi_in->current_irq_count >= multi_in->notify_irq_count) {
+-		snd_pcm_period_elapsed(memif->substream);
++		mt8519_afe_period_elapsed(memif);
+ 		multi_in->current_irq_count = 0;
+ 	}
+ 
+@@ -8905,7 +8961,7 @@ static const struct regmap_config mt8519_afe_regmap_config = {
+ 	.cache_type = REGCACHE_NONE,
+ };
+ 
+-static irqreturn_t mt8519_afe_irq_handler(int irq, void *dev_id)
++static int mt8519_afe_handle_status(int irq, void *dev_id, bool notify)
+ {
+ 	struct mtk_base_afe *afe = dev_id;
+ 	unsigned int val;
+@@ -8919,6 +8975,8 @@ static irqreturn_t mt8519_afe_irq_handler(int irq, void *dev_id)
+ 	ret = regmap_read(afe->regmap, AFE_IRQ_STATUS, &val);
+ 	if (ret) {
+ 		dev_info(afe->dev, "%s irq status err\n", __func__);
++		if (!notify)
++			return ret;
+ 		afe_irq_clr_bits = AFE_IRQ_MCU_CLR_BITS;
+ 		asys_irq_clr_bits = ASYS_IRQ_CLR_BITS;
+ 		goto err_irq;
+@@ -8927,6 +8985,8 @@ static irqreturn_t mt8519_afe_irq_handler(int irq, void *dev_id)
+ 	ret = regmap_read(afe->regmap, AFE_IRQ_MASK, &mcu_irq_mask);
+ 	if (ret) {
+ 		dev_info(afe->dev, "%s read irq mask err\n", __func__);
++		if (!notify)
++			return ret;
+ 		afe_irq_clr_bits = AFE_IRQ_MCU_CLR_BITS;
+ 		asys_irq_clr_bits = ASYS_IRQ_CLR_BITS;
+ 		goto err_irq;
+@@ -8955,10 +9015,13 @@ static irqreturn_t mt8519_afe_irq_handler(int irq, void *dev_id)
+ 		else
+ 			afe_irq_clr_bits |= irq_clr_bits;
+ 
+-		if (irq_data->custom_handler)
+-			irq_data->custom_handler(irq, dev_id);
+-		else
+-			snd_pcm_period_elapsed(memif->substream);
++		if (!notify)
++			continue;
++		if (irq_data->custom_handler) {
++			if (mt8519_afe_stream_active(memif))
++				irq_data->custom_handler(irq, dev_id);
++		} else
++			mt8519_afe_period_elapsed(memif);
+ 	}
+ 
+ 	for (i = 0; i < ARRAY_SIZE(aux_irqs); i++) {
+@@ -8978,17 +9041,27 @@ static irqreturn_t mt8519_afe_irq_handler(int irq, void *dev_id)
+ 		else
+ 			afe_irq_clr_bits |= irq_clr_bits;
+ 
+-		if (irq_data->custom_handler)
++		if (notify && irq_data->custom_handler)
+ 			irq_data->custom_handler(irq, dev_id);
+ 	}
+ 
+ err_irq:
+-	/* clear irq */
++	/* Preserve both W1C writes even if the first fails. */
++	ret = 0;
+ 	if (asys_irq_clr_bits)
+-		regmap_write(afe->regmap, ASYS_IRQ_CLR, asys_irq_clr_bits);
+-	if (afe_irq_clr_bits)
+-		regmap_write(afe->regmap, AFE_IRQ_MCU_CLR, afe_irq_clr_bits);
++		ret = regmap_write(afe->regmap, ASYS_IRQ_CLR, asys_irq_clr_bits);
++	if (afe_irq_clr_bits) {
++		int err = regmap_write(afe->regmap, AFE_IRQ_MCU_CLR, afe_irq_clr_bits);
++
++		if (!ret)
++			ret = err;
++	}
++	return ret;
++}
+ 
++static irqreturn_t mt8519_afe_irq_handler(int irq, void *dev_id)
++{
++	mt8519_afe_handle_status(irq, dev_id, true);
+ 	return IRQ_HANDLED;
+ }
+ 
+@@ -9272,20 +9345,25 @@ static int mt8519_afe_init_registers(struct mtk_base_afe *afe)
+ 		  AFE_SINEGEN_CON0_INIT_VAL },
+ 	};
+ 
+-	mt8519_afe_enable_main_clk(afe);
++	int ret;
+ 
+-	for (i = 0; i < ARRAY_SIZE(init_regs); i++)
+-		regmap_update_bits(afe->regmap, init_regs[i].reg,
+-				   init_regs[i].mask, init_regs[i].val);
++	ret = mt8519_afe_enable_probe_clk(afe);
++	if (ret)
++		return ret;
+ 
++	for (i = 0; i < ARRAY_SIZE(init_regs); i++) {
++		ret = regmap_update_bits(afe->regmap, init_regs[i].reg,
++					 init_regs[i].mask, init_regs[i].val);
++		if (ret)
++			goto out;
++	}
+ 	if (afe_priv->use_bypass_afe_pinmux)
+-		regmap_update_bits(afe->regmap, ETDM_IN2_CON0,
+-				   ETDM_CON0_SLAVE_MODE,
+-				   ETDM_CON0_SLAVE_MODE);
+-
++		ret = regmap_update_bits(afe->regmap, ETDM_IN2_CON0,
++					 ETDM_CON0_SLAVE_MODE,
++					 ETDM_CON0_SLAVE_MODE);
++out:
+ 	mt8519_afe_disable_main_clk(afe);
+-
+-	return 0;
++	return ret;
+ }
+ 
+ static bool mt8519_afe_validate_sram(struct mtk_base_afe *afe,
+@@ -9295,8 +9373,8 @@ static bool mt8519_afe_validate_sram(struct mtk_base_afe *afe,
+ 
+ 	if (afe_priv->afe_sram_phy_addr &&
+ 	    (phy_addr >= afe_priv->afe_sram_phy_addr) &&
+-	    ((phy_addr + size) <=
+-	     (afe_priv->afe_sram_phy_addr + afe_priv->afe_sram_size))) {
++	    size && ((u64)phy_addr + size <=
++		     (u64)afe_priv->afe_sram_phy_addr + afe_priv->afe_sram_size)) {
+ 		return true;
+ 	}
+ 
+@@ -9647,10 +9725,61 @@ const struct snd_soc_component_driver mt8519_afe_component = {
+ 	.num_dapm_routes = ARRAY_SIZE(mt8519_afe_pcm_routes),
+ };
+ 
++/* Retain the DAPM bus and gates until the component and IRQ are gone. */
++static const unsigned int mt8519_dapm_gates[] = {
++	MT8519_TOP_CG_A1SYS, MT8519_TOP_CG_A1SYS_HOPPING,
++	MT8519_TOP_CG_AFE, MT8519_TOP_CG_AFE_CONN,
++};
++
++static void mt8519_afe_power_down(void *data)
++{
++	struct mtk_base_afe *afe = data;
++	struct mt8519_afe_private *priv = afe->platform_priv;
++	int i;
++
++	g_priv = NULL;
++	for (i = ARRAY_SIZE(mt8519_dapm_gates); i > 0; i--)
++		mt8519_afe_disable_top_cg(afe, mt8519_dapm_gates[i - 1]);
++	mt8519_afe_disable_clk(afe, priv->clocks[MT8519_CLK_TOP_AUD_BUS]);
++	pm_runtime_put_sync(afe->dev);
++	pm_runtime_disable(afe->dev);
++}
++
++static int mt8519_afe_power_up(struct mtk_base_afe *afe)
++{
++	struct mt8519_afe_private *priv = afe->platform_priv;
++	int i, ret;
++
++	pm_runtime_enable(afe->dev);
++	ret = pm_runtime_resume_and_get(afe->dev);
++	if (ret < 0)
++		goto disable_pm;
++	ret = mt8519_afe_enable_clk(afe, priv->clocks[MT8519_CLK_TOP_AUD_BUS]);
++	if (ret)
++		goto put_pm;
++	for (i = 0; i < ARRAY_SIZE(mt8519_dapm_gates); i++) {
++		ret = mt8519_afe_enable_top_cg(afe, mt8519_dapm_gates[i]);
++		if (ret)
++			goto disable_gates;
++	}
++	return devm_add_action_or_reset(afe->dev, mt8519_afe_power_down, afe);
++
++disable_gates:
++	/* enable_top_cg takes the reference before the register write. */
++	for (; i >= 0; i--)
++		mt8519_afe_disable_top_cg(afe, mt8519_dapm_gates[i]);
++	mt8519_afe_disable_clk(afe, priv->clocks[MT8519_CLK_TOP_AUD_BUS]);
++put_pm:
++	pm_runtime_put_sync(afe->dev);
++disable_pm:
++	pm_runtime_disable(afe->dev);
++	return ret;
++}
++
+ static int mt8519_afe_pcm_dev_probe(struct platform_device *pdev)
+ {
+ 	int ret, i, sel_irq;
+-	unsigned int irq_id;
++	int irq_id;
+ 	struct mtk_base_afe *afe;
+ 	struct mt8519_afe_private *afe_priv;
+ 	struct resource *res;
+@@ -9680,16 +9809,9 @@ static int mt8519_afe_pcm_dev_probe(struct platform_device *pdev)
+ 	afe->dev = &pdev->dev;
+ 
+ 	irq_id = platform_get_irq(pdev, 0);
+-	if (!irq_id) {
+-		dev_info(afe->dev, "np %s no irq\n", afe->dev->of_node->name);
+-		return -ENXIO;
+-	}
+-	ret = devm_request_irq(afe->dev, irq_id, mt8519_afe_irq_handler,
+-			       0, "Afe_ISR_Handle", (void *)afe);
+-	if (ret) {
+-		dev_info(afe->dev, "could not request_irq\n");
+-		return ret;
+-	}
++	if (irq_id < 0)
++		return irq_id;
++	afe_priv->irq = irq_id;
+ 
+ 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+ 	afe->base_addr = devm_ioremap_resource(&pdev->dev, res);
+@@ -9707,10 +9829,15 @@ static int mt8519_afe_pcm_dev_probe(struct platform_device *pdev)
+ 	}
+ 
+ 	res = platform_get_resource(pdev, IORESOURCE_MEM, 2);
+-	if (res)
+-		afe_priv->dsp_bus = devm_ioremap(&pdev->dev, res->start,
+-						 resource_size(res));
+-	mt8519_afe_read_dram_window(afe);
++	if (!res || !IS_ALIGNED(res->start, 4) ||
++	    resource_size(res) < MT8519_DSP_EMI_MAP + sizeof(u32))
++		return -EINVAL;
++	afe_priv->dsp_bus = devm_ioremap(&pdev->dev, res->start, resource_size(res));
++	if (!afe_priv->dsp_bus)
++		return -ENOMEM;
++	ret = mt8519_afe_read_dram_window(afe);
++	if (ret)
++		return dev_err_probe(afe->dev, ret, "Invalid DSP DRAM window\n");
+ 
+ 	/* initial audio related clock */
+ 	ret = mt8519_afe_init_audio_clk(afe);
+@@ -9770,17 +9897,6 @@ static int mt8519_afe_pcm_dev_probe(struct platform_device *pdev)
+ 
+ 
+ 	platform_set_drvdata(pdev, afe);
+-	g_priv = afe;
+-	pm_runtime_enable(&pdev->dev);
+-	if (!pm_runtime_enabled(&pdev->dev)) {
+-		dev_info(afe->dev, "%s pm_runtime not enabled\n", __func__);
+-		ret = mt8519_afe_runtime_resume(&pdev->dev);
+-		if (ret)
+-			goto err_pm_disable;
+-	}
+-
+-	pm_runtime_get_sync(&pdev->dev);
+-
+ 	afe->reg_back_up_list = mt8519_afe_backup_list;
+ 	afe->reg_back_up_list_num = ARRAY_SIZE(mt8519_afe_backup_list);
+ 	afe->runtime_resume = mt8519_afe_runtime_resume;
+@@ -9797,63 +9913,40 @@ static int mt8519_afe_pcm_dev_probe(struct platform_device *pdev)
+ 	afe_priv->adsp_data.afe_memif_stop = mt8519_adsp_afe_memif_stop;
+ #endif
+ 
+-	/* keep these cg open for dapm to read/write audio register */
+-	mt8519_afe_enable_clk(afe, afe_priv->clocks[MT8519_CLK_TOP_AUD_BUS]);
+-	mt8519_afe_enable_top_cg(afe, MT8519_TOP_CG_A1SYS);
+-	mt8519_afe_enable_top_cg(afe, MT8519_TOP_CG_A1SYS_HOPPING);
+-	mt8519_afe_enable_top_cg(afe, MT8519_TOP_CG_AFE);
+-	mt8519_afe_enable_top_cg(afe, MT8519_TOP_CG_AFE_CONN);
+-
+ 	mt8519_afe_parse_of(afe, pdev->dev.of_node);
+-
+-	ret = snd_soc_register_component(&pdev->dev,
+-					 &mt8519_afe_component,
+-					 mt8519_afe_pcm_dais,
+-					 ARRAY_SIZE(mt8519_afe_pcm_dais));
++	ret = mt8519_afe_power_up(afe);
+ 	if (ret)
+-		goto err_component;
+-
+-	mt8519_afe_init_registers(afe);
++		return ret;
++	ret = mt8519_afe_init_registers(afe);
++	if (ret)
++		return ret;
++	ret = mt8519_afe_set_dram_window(afe);
++	if (ret)
++		return ret;
+ 
+-	if (afe_priv->dram_bus_base) {
+-		dev_info(afe->dev, "DSP bus at reset: remap %#x, EMI map %#x\n",
+-			 readl(afe_priv->dsp_bus + MT8519_DSP_BUS_REMAP),
+-			 readl(afe_priv->dsp_bus + MT8519_DSP_EMI_MAP));
+-		mt8519_afe_set_dram_window(afe);
+-	}
++	/* Drain only owned stale sources, using the normal W1C mapping. */
++	ret = mt8519_afe_handle_status(irq_id, afe, false);
++	if (ret)
++		return ret;
++	ret = devm_request_irq(afe->dev, irq_id, mt8519_afe_irq_handler,
++			       0, "Afe_ISR_Handle", afe);
++	if (ret)
++		return ret;
+ 
++	g_priv = afe;
++	ret = devm_snd_soc_register_component(afe->dev, &mt8519_afe_component,
++					      mt8519_afe_pcm_dais,
++					      ARRAY_SIZE(mt8519_afe_pcm_dais));
++	if (ret)
++		return ret;
+ 	mt8519_afe_init_debugfs(afe);
+-
+ 	dev_info(&pdev->dev, "MT8519 AFE driver initialized.\n");
+ 	return 0;
+-
+-err_component:
+-	snd_soc_unregister_component(&pdev->dev);
+-	pm_runtime_put_sync(&pdev->dev);
+-err_pm_disable:
+-	pm_runtime_disable(&pdev->dev);
+-	return ret;
+ }
+ 
+ static void mt8519_afe_pcm_dev_remove(struct platform_device *pdev)
+ {
+-	struct mtk_base_afe *afe = platform_get_drvdata(pdev);
+-	struct mt8519_afe_private *afe_priv = afe->platform_priv;
+-
+-	mt8519_afe_cleanup_debugfs(afe);
+-
+-	mt8519_afe_disable_top_cg(afe, MT8519_TOP_CG_AFE_CONN);
+-	mt8519_afe_disable_top_cg(afe, MT8519_TOP_CG_AFE);
+-	mt8519_afe_disable_top_cg(afe, MT8519_TOP_CG_A1SYS_HOPPING);
+-	mt8519_afe_disable_top_cg(afe, MT8519_TOP_CG_A1SYS);
+-	mt8519_afe_disable_clk(afe, afe_priv->clocks[MT8519_CLK_TOP_AUD_BUS]);
+-
+-	pm_runtime_put_sync(&pdev->dev);
+-	pm_runtime_disable(&pdev->dev);
+-	if (!pm_runtime_status_suspended(&pdev->dev))
+-		mt8519_afe_runtime_suspend(&pdev->dev);
+-
+-	snd_soc_unregister_component(&pdev->dev);
++	mt8519_afe_cleanup_debugfs(platform_get_drvdata(pdev));
+ }
+ 
+ static const struct of_device_id mt8519_afe_pcm_dt_match[] = {
+diff --git a/sound/soc/mediatek/mt8519/mt8519-afe-utils.c b/sound/soc/mediatek/mt8519/mt8519-afe-utils.c
+index 295dec8..7bd569d 100644
+--- a/sound/soc/mediatek/mt8519/mt8519-afe-utils.c
++++ b/sound/soc/mediatek/mt8519/mt8519-afe-utils.c
+@@ -374,10 +374,9 @@ static unsigned int get_top_cg_off_val(unsigned int cg_type)
+ 
+ int mt8519_afe_change_top_reg_point(struct mtk_base_afe *afe)
+ {
+-	regmap_update_bits(afe->regmap, ASYS_TOP_CON,
+-		ASYS_TCON_REG_START_POINT_MASK,
+-		ASYS_TCON_REG_START_POINT_VAL(0xf));
+-	return 0;
++	return regmap_update_bits(afe->regmap, ASYS_TOP_CON,
++				  ASYS_TCON_REG_START_POINT_MASK,
++				  ASYS_TCON_REG_START_POINT_VAL(0xf));
+ }
+ 
+ int mt8519_afe_enable_top_cg(struct mtk_base_afe *afe, unsigned int cg_type)
+@@ -398,7 +397,7 @@ int mt8519_afe_enable_top_cg(struct mtk_base_afe *afe, unsigned int cg_type)
+ 	spin_unlock_irqrestore(&afe_priv->afe_ctrl_lock, flags);
+ 
+ 	if (need_update)
+-		regmap_update_bits(afe->regmap, reg, mask, val);
++		return regmap_update_bits(afe->regmap, reg, mask, val);
+ 
+ 	return 0;
+ }
+@@ -435,6 +434,75 @@ int mt8519_afe_is_top_cg_on(struct mtk_base_afe *afe, unsigned int cg_type)
+ 	return afe_priv->top_cg_ref_cnt[cg_type];
+ }
+ 
++static int mt8519_afe_enable_main_gates(struct mtk_base_afe *afe)
++{
++	int ret, err = 0;
++
++	/* Each gate takes a reference even on MMIO failure. Keep the group
++	 * balanced with disable_main_clk() and return the first error.
++	 */
++	ret = mt8519_afe_enable_top_cg(afe, MT8519_TOP_CG_A1SYS);
++	if (!err)
++		err = ret;
++	ret = mt8519_afe_enable_top_cg(afe, MT8519_TOP_CG_A2SYS);
++	if (!err)
++		err = ret;
++	ret = mt8519_afe_enable_top_cg(afe, MT8519_TOP_CG_AFE);
++	if (!err)
++		err = ret;
++	ret = mt8519_afe_enable_top_cg(afe, MT8519_TOP_CG_A1SYS_HOPPING);
++	if (!err)
++		err = ret;
++	ret = mt8519_afe_enable_top_cg(afe, MT8519_TOP_CG_AFE_CONN);
++	if (!err)
++		err = ret;
++	/*  reg_start_point need to be change beforce 26m engen on */
++	ret = mt8519_afe_change_top_reg_point(afe);
++	if (!err)
++		err = ret;
++	ret = mt8519_afe_enable_top_cg(afe, MT8519_TOP_CG_26M_TIMING);
++	if (!err)
++		err = ret;
++	ret = mt8519_afe_enable_top_cg(afe, MT8519_TOP_CG_A1SYS_TIMING);
++	if (!err)
++		err = ret;
++	ret = mt8519_afe_enable_top_cg(afe, MT8519_TOP_CG_A2SYS_TIMING);
++	if (!err)
++		err = ret;
++
++	ret = mt8519_afe_enable_afe_on(afe);
++	if (!err)
++		err = ret;
++
++	return err;
++}
++
++int mt8519_afe_enable_probe_clk(struct mtk_base_afe *afe)
++{
++	struct mt8519_afe_private *priv = afe->platform_priv;
++	int ret;
++
++	ret = mt8519_afe_enable_clk(afe, priv->clocks[MT8519_CLK_TOP_AUD_BUS]);
++	if (ret)
++		return ret;
++	ret = mt8519_afe_enable_clk(afe, priv->clocks[MT8519_CLK_TOP_AUD_26M]);
++	if (ret)
++		goto disable_bus;
++	ret = mt8519_afe_enable_clk(afe, priv->clocks[MT8519_CLK_FA1SYS]);
++	if (ret)
++		goto disable_26m;
++	ret = mt8519_afe_enable_main_gates(afe);
++	if (ret)
++		mt8519_afe_disable_main_clk(afe);
++	return ret;
++
++disable_26m:
++	mt8519_afe_disable_clk(afe, priv->clocks[MT8519_CLK_TOP_AUD_26M]);
++disable_bus:
++	mt8519_afe_disable_clk(afe, priv->clocks[MT8519_CLK_TOP_AUD_BUS]);
++	return ret;
++}
++
+ int mt8519_afe_enable_main_clk(struct mtk_base_afe *afe)
+ {
+ 	struct mt8519_afe_private *afe_priv = afe->platform_priv;
+@@ -445,20 +513,7 @@ int mt8519_afe_enable_main_clk(struct mtk_base_afe *afe)
+ 	mt8519_afe_enable_clk(afe, afe_priv->clocks[MT8519_CLK_TOP_AUD_26M]);
+ 	mt8519_afe_enable_clk(afe, afe_priv->clocks[MT8519_CLK_FA1SYS]);
+ 
+-	mt8519_afe_enable_top_cg(afe, MT8519_TOP_CG_A1SYS);
+-	mt8519_afe_enable_top_cg(afe, MT8519_TOP_CG_A2SYS);
+-	mt8519_afe_enable_top_cg(afe, MT8519_TOP_CG_AFE);
+-	mt8519_afe_enable_top_cg(afe, MT8519_TOP_CG_A1SYS_HOPPING);
+-	mt8519_afe_enable_top_cg(afe, MT8519_TOP_CG_AFE_CONN);
+-	/*  reg_start_point need to be change beforce 26m engen on */
+-	mt8519_afe_change_top_reg_point(afe);
+-	mt8519_afe_enable_top_cg(afe, MT8519_TOP_CG_26M_TIMING);
+-	mt8519_afe_enable_top_cg(afe, MT8519_TOP_CG_A1SYS_TIMING);
+-	mt8519_afe_enable_top_cg(afe, MT8519_TOP_CG_A2SYS_TIMING);
+-
+-	mt8519_afe_enable_afe_on(afe);
+-
+-	return 0;
++	return mt8519_afe_enable_main_gates(afe);
+ }
+ 
+ int mt8519_afe_disable_main_clk(struct mtk_base_afe *afe)
+@@ -524,7 +579,7 @@ int mt8519_afe_enable_afe_on(struct mtk_base_afe *afe)
+ 	spin_unlock_irqrestore(&afe_priv->afe_ctrl_lock, flags);
+ 
+ 	if (need_update)
+-		regmap_update_bits(afe->regmap, AFE_DAC_CON0, 0x1, 0x1);
++		return regmap_update_bits(afe->regmap, AFE_DAC_CON0, 0x1, 0x1);
+ 
+ 	return 0;
+ }
+diff --git a/sound/soc/mediatek/mt8519/mt8519-afe-utils.h b/sound/soc/mediatek/mt8519/mt8519-afe-utils.h
+index d8860f2..0aac3f8 100644
+--- a/sound/soc/mediatek/mt8519/mt8519-afe-utils.h
++++ b/sound/soc/mediatek/mt8519/mt8519-afe-utils.h
+@@ -40,6 +40,7 @@ int mt8519_afe_disable_top_cg(struct mtk_base_afe *afe, unsigned int cg_type);
+ 
+ int mt8519_afe_is_top_cg_on(struct mtk_base_afe *afe, unsigned int cg_type);
+ 
++int mt8519_afe_enable_probe_clk(struct mtk_base_afe *afe);
+ int mt8519_afe_enable_main_clk(struct mtk_base_afe *afe);
+ 
+ int mt8519_afe_disable_main_clk(struct mtk_base_afe *afe);
