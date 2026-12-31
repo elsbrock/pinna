@@ -1,0 +1,236 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cheezleaus <373728872+Cheezleaus@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 07:17:45 +0800
+Subject: [PATCH] gpio: amzncpld: check SMBus reads and use bit indices for
+ direction
+
+A byte-sized temporary made the negative read check ineffective.
+Keep the result signed until it is checked so a failed read cannot
+become the next control byte or a valid button or privacy level.
+Keep a failed external IRQ mask update pending for the next sync.
+
+Read the same direction bits that the setters write. ADC reset
+uses bit 2 on CPLD45575 and bit 4 on CPLD45165. Software mute
+uses bit 2 on CPLD45165. Leave the separate ADC value sense mask
+alone because its hardware meaning is unverified.
+---
+ drivers/gpio/gpio-amzncpld.c | 122 ++++++++++++++++++-----------------
+ 1 file changed, 62 insertions(+), 60 deletions(-)
+
+diff --git a/drivers/gpio/gpio-amzncpld.c b/drivers/gpio/gpio-amzncpld.c
+index 8589151..31c7045 100644
+--- a/drivers/gpio/gpio-amzncpld.c
++++ b/drivers/gpio/gpio-amzncpld.c
+@@ -174,8 +174,8 @@ static int amzncpld_set_bit(struct i2c_client *client,
+ 			    uint8_t value)
+ {
+ 	struct amzncpld_data *data = dev_get_drvdata(&client->dev);
+-	uint8_t val, mask = 1 << bit;
+-	int ret;
++	u8 mask = BIT(bit);
++	int val, ret;
+ 
+ 	mutex_lock(&data->i2c_lock);
+ 	val = i2c_smbus_read_byte_data(client, reg);
+@@ -190,6 +190,20 @@ static int amzncpld_set_bit(struct i2c_client *client,
+ 	return ret;
+ }
+ 
++static int amzncpld_read_mask(struct amzncpld_data *data, u8 reg, u8 mask)
++{
++	int val = amzncpld_read_reg(data->client, reg);
++
++	return val < 0 ? val : !!(val & mask);
++}
++
++static int amzncpld_direction(struct amzncpld_data *data, u8 bit)
++{
++	int output = amzncpld_read_mask(data, data->regs->reg_i2c, BIT(bit));
++
++	return output < 0 ? output : !output;
++}
++
+ static int amzncpld_gpio_get_direction(struct gpio_chip *chip, unsigned int offset)
+ {
+ 	struct amzncpld_data *data = gpiochip_get_data(chip);
+@@ -199,17 +213,9 @@ static int amzncpld_gpio_get_direction(struct gpio_chip *chip, unsigned int offs
+ 		if (data->model_id != CPLD45165)
+ 			return 0;
+ 
+-		if (amzncpld_read_reg(data->client, data->regs->reg_i2c) &
+-		    data->regs->bit_sw_mute_dir)
+-			return 0;
+-		else
+-			return 1;
++		return amzncpld_direction(data, data->regs->bit_sw_mute_dir);
+ 	case AMZ_CPLD_GPIO_ADC_RST:
+-		if (amzncpld_read_reg(data->client, data->regs->reg_i2c) &
+-		    data->regs->bit_adc_rst_dir)
+-			return 0;
+-		else
+-			return 1;
++		return amzncpld_direction(data, data->regs->bit_adc_rst_dir);
+ 	case AMZ_CPLD_GPIO_BTN_VOL_DN_L:
+ 	case AMZ_CPLD_GPIO_BTN_VOL_UP_L:
+ 	case AMZ_CPLD_GPIO_BTN_ACT_L:
+@@ -228,21 +234,24 @@ static int amzncpld_gpio_direction_output(struct gpio_chip *chip,
+ 				     unsigned int offset, int value)
+ {
+ 	struct amzncpld_data *data = gpiochip_get_data(chip);
++	int ret;
+ 
+ 	switch (offset) {
+ 	case AMZ_CPLD_GPIO_SW_MUTE_SET:
+ 		if (data->model_id != CPLD45165)
+ 			return 0;
+ 
+-		if (amzncpld_set_bit(data->client, data->regs->reg_i2c,
+-				     data->regs->bit_sw_mute_dir, 0x1))
+-			return -EIO;
++		ret = amzncpld_set_bit(data->client, data->regs->reg_i2c,
++				     data->regs->bit_sw_mute_dir, 0x1);
++		if (ret)
++			return ret;
+ 		return amzncpld_set_bit(data->client, data->regs->reg_i2c,
+ 					data->regs->bit_sw_mute_set, !!value);
+ 	case AMZ_CPLD_GPIO_ADC_RST:
+-		if (amzncpld_set_bit(data->client, data->regs->reg_i2c,
+-				     data->regs->bit_adc_rst_dir, 0x1))
+-			return -EIO;
++		ret = amzncpld_set_bit(data->client, data->regs->reg_i2c,
++				     data->regs->bit_adc_rst_dir, 0x1);
++		if (ret)
++			return ret;
+ 		return amzncpld_set_bit(data->client, data->regs->reg_i2c,
+ 					data->regs->bit_adc_rst, !!value);
+ 	default:
+@@ -274,7 +283,7 @@ static int amzncpld_gpio_direction_input(struct gpio_chip *chip,
+ 		return amzncpld_set_bit(data->client, data->regs->reg_i2c,
+ 					data->regs->bit_sw_mute_dir, 0);
+ 	default:
+-		return 1;
++		return -EINVAL;
+ 	}
+ }
+ 
+@@ -282,72 +291,64 @@ static void amzncpld_gpio_set(struct gpio_chip *chip, unsigned int offset,
+ 			  int value)
+ {
+ 	struct amzncpld_data *data = gpiochip_get_data(chip);
++	int ret;
+ 
+ 	switch (offset) {
+ 	case AMZ_CPLD_GPIO_SW_MUTE_SET:
+-		amzncpld_set_bit(data->client, data->regs->reg_i2c,
++		ret = amzncpld_set_bit(data->client, data->regs->reg_i2c,
+ 				 data->regs->bit_sw_mute_set, !!(value));
+-		return;
++		break;
+ 	case AMZ_CPLD_GPIO_ADC_RST:
+-		amzncpld_set_bit(data->client, data->regs->reg_i2c,
++		ret = amzncpld_set_bit(data->client, data->regs->reg_i2c,
+ 				 data->regs->bit_adc_rst, !!(value));
+-		return;
++		break;
+ 	default:
+ 		return;
+ 	}
++
++	if (ret)
++		dev_err_ratelimited(data->dev, "GPIO %u write failed: %d\n",
++				    offset, ret);
+ }
+ 
+ static int amzncpld_gpio_get(struct gpio_chip *chip, unsigned int offset)
+ {
+-	u32 reg;
+ 	struct amzncpld_data *data = gpiochip_get_data(chip);
+ 
+ 	switch (offset) {
+ 	case AMZ_CPLD_GPIO_BTN_MUTE_L:
+-		reg = amzncpld_read_reg(data->client, data->regs->reg_io) &
+-		      data->regs->mask_btn_mute_l;
+-		break;
++		return amzncpld_read_mask(data, data->regs->reg_io,
++					  data->regs->mask_btn_mute_l);
+ 	case AMZ_CPLD_GPIO_BTN_ACT_L:
+ 		if (data->model_id != CPLD45165)
+ 			return -EINVAL;
+ 
+-		reg = amzncpld_read_reg(data->client, data->regs->reg_io) &
+-		      data->regs->mask_btn_act_l;
+-		break;
++		return amzncpld_read_mask(data, data->regs->reg_io,
++					  data->regs->mask_btn_act_l);
+ 	case AMZ_CPLD_GPIO_BTN_VOL_UP_L:
+-		reg = amzncpld_read_reg(data->client, data->regs->reg_io) &
+-		      data->regs->mask_btn_vol_up_l;
+-		break;
++		return amzncpld_read_mask(data, data->regs->reg_io,
++					  data->regs->mask_btn_vol_up_l);
+ 	case AMZ_CPLD_GPIO_BTN_VOL_DN_L:
+-		reg = amzncpld_read_reg(data->client, data->regs->reg_io) &
+-		      data->regs->mask_btn_vol_dn_l;
+-		break;
++		return amzncpld_read_mask(data, data->regs->reg_io,
++					  data->regs->mask_btn_vol_dn_l);
+ 	case AMZ_CPLD_GPIO_MUTE_STATE_L:
+-		reg = amzncpld_read_reg(data->client, data->regs->reg_mute_l) &
+-		      data->regs->mask_mute_state_l;
+-		break;
++		return amzncpld_read_mask(data, data->regs->reg_mute_l,
++					  data->regs->mask_mute_state_l);
+ 	case AMZ_CPLD_GPIO_INT_STATUS:
+-		reg = amzncpld_read_reg(data->client,
+-					data->regs->reg_interrupt_1) &
+-		      data->regs->mask_ext_int_l;
+-		break;
++		return amzncpld_read_mask(data, data->regs->reg_interrupt_1,
++					  data->regs->mask_ext_int_l);
+ 	case AMZ_CPLD_GPIO_MUTE_PWM_L:
+-		reg = amzncpld_read_reg(data->client, data->regs->reg_i2c_exp) &
+-		      data->regs->mask_mute_pwm_l;
+-		break;
++		return amzncpld_read_mask(data, data->regs->reg_i2c_exp,
++					  data->regs->mask_mute_pwm_l);
+ 	case AMZ_CPLD_GPIO_SW_MUTE_SET:
+-		reg = amzncpld_read_reg(data->client, data->regs->reg_i2c) &
+-		      data->regs->mask_sw_mute_set;
+-		break;
++		return amzncpld_read_mask(data, data->regs->reg_i2c,
++					  data->regs->mask_sw_mute_set);
+ 	case AMZ_CPLD_GPIO_ADC_RST:
+-		reg = amzncpld_read_reg(data->client, data->regs->reg_i2c) &
+-		      data->regs->mask_adc_rst;
+-		break;
++		return amzncpld_read_mask(data, data->regs->reg_i2c,
++					  data->regs->mask_adc_rst);
+ 	default :
+ 		return -EINVAL;
+ 	}
+-
+-	return !!reg;
+ }
+ 
+ static void amzncpld_irq_mask(struct irq_data *d)
+@@ -386,13 +387,14 @@ static void amzncpld_irq_bus_sync_unlock(struct irq_data *d)
+ 	if (chip->model_id == CPLD45575 &&
+ 	    d->hwirq == AMZ_CPLD_GPIO_INT_STATUS &&
+ 	    chip->ext_irq_mask_pending) {
+-		if (chip->irq_mask[d->hwirq])
+-			amzncpld_set_bit(chip->client, chip->regs->reg_i2c,
+-					 chip->regs->bit_ext_int_mask, 1);
++		int ret = amzncpld_set_bit(chip->client, chip->regs->reg_i2c,
++					   chip->regs->bit_ext_int_mask,
++					   chip->irq_mask[d->hwirq]);
++
++		if (ret)
++			dev_err_ratelimited(chip->dev, "IRQ mask write failed: %d\n", ret);
+ 		else
+-			amzncpld_set_bit(chip->client, chip->regs->reg_i2c,
+-					 chip->regs->bit_ext_int_mask, 0);
+-		chip->ext_irq_mask_pending = false;
++			chip->ext_irq_mask_pending = false;
+ 	}
+ 	mutex_unlock(&chip->irq_lock);
+ }

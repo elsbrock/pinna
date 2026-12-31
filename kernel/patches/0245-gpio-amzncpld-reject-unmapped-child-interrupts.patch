@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cheezleaus <373728872+Cheezleaus@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 07:17:19 +0800
+Subject: [PATCH] gpio: amzncpld: reject unmapped child interrupts
+
+Boot work can request a privacy state recheck before the child has
+an IRQ mapping. The old lookup returned zero and the worker passed
+it to generic_handle_irq(). Use the domain helper for both paths
+from workqueue context and count failed deliveries without wrapping.
+
+On an Echo Dot (5th gen) with a CPLD45575 the corrected driver
+reported child 4 unmapped once at boot. Keep the existing status
+clearing, trigger selection and privacy recheck.
+---
+ drivers/gpio/gpio-amzncpld.c | 33 +++++++++++++++++++++------------
+ 1 file changed, 21 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/gpio/gpio-amzncpld.c b/drivers/gpio/gpio-amzncpld.c
+index 53188ae..8589151 100644
+--- a/drivers/gpio/gpio-amzncpld.c
++++ b/drivers/gpio/gpio-amzncpld.c
+@@ -22,6 +22,8 @@
+ #include <linux/string.h>
+ #include <linux/gpio/driver.h>
+ #include <linux/interrupt.h>
++#include <linux/irqdesc.h>
++#include <linux/limits.h>
+ #include <linux/of.h>
+ #include <linux/delay.h>
+ 
+@@ -151,6 +153,7 @@ struct amzncpld_data {
+ 	struct gpio_chip gpio_chip;
+ 	struct timer_list key_timer;
+ 	struct delayed_work work;
++	unsigned int undelivered_irqs;
+ 	unsigned int sw_debounce_ms;	/* msecs */
+ 	char irq_type[AMZ_CPLD_GPIO_NR];
+ 	bool irq_mask[AMZ_CPLD_GPIO_NR];
+@@ -413,16 +416,26 @@ static struct irq_chip amzncpld_irq_chip = {
+ 	.irq_set_type		= amzncpld_irq_set_type,
+ };
+ 
+-static inline int cpld_generic_handle_irq(unsigned int irq)
++static void amzncpld_dispatch_irq(struct amzncpld_data *data,
++				  unsigned int hwirq)
+ {
++	struct irq_domain *domain = data->gpio_chip.irq.domain;
+ 	int ret;
+-	unsigned long flags;
+ 
+-	local_irq_save(flags);
+-	ret = generic_handle_irq(irq);
+-	local_irq_restore(flags);
++	/*
++	 * Boot work can see a pending line before its consumer has requested
++	 * an IRQ. The domain helper rejects unmapped lines and handles IRQ
++	 * state for this workqueue context.
++	 */
++	ret = domain ? generic_handle_domain_irq_safe(domain, hwirq) : -EINVAL;
++	if (!ret)
++		return;
+ 
+-	return ret;
++	if (data->undelivered_irqs != UINT_MAX)
++		data->undelivered_irqs++;
++	dev_warn_ratelimited(data->dev,
++			     "CPLD child IRQ %u not delivered (%d), total %u\n",
++			     hwirq, ret, data->undelivered_irqs);
+ }
+ 
+ static int amzncpld_clear_irqs(struct amzncpld_data *data)
+@@ -479,9 +492,7 @@ static void amzncpld_handle_ext_irqs(struct amzncpld_data *data, u8 pending)
+ 		}
+ 
+ 		if (gpio_int)
+-			cpld_generic_handle_irq(
+-				irq_find_mapping(data->gpio_chip.irq.domain,
+-				AMZ_CPLD_GPIO_INT_STATUS));
++			amzncpld_dispatch_irq(data, AMZ_CPLD_GPIO_INT_STATUS);
+ 	}
+ }
+ 
+@@ -527,9 +538,7 @@ static void amzncpld_handle_irqs(struct amzncpld_data *data, u8 pending)
+ 		if (BIT(data->model_id) & mapping->model_bit &&
+ 		    !data->irq_mask[mapping->gpio_num] &&
+ 		    mapping->irq_bit & pending) {
+-			cpld_generic_handle_irq(
+-				irq_find_mapping(data->gpio_chip.irq.domain,
+-				mapping->gpio_num));
++			amzncpld_dispatch_irq(data, mapping->gpio_num);
+ 		}
+ 	}
+ 

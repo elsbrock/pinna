@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cheezleaus <373728872+Cheezleaus@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 07:17:45 +0800
+Subject: [PATCH] gpio: amzncpld: drain IRQ work before removing the GPIO chip
+
+Initialise locks and delayed work before publishing the GPIO chip.
+Release the parent IRQ before cancelling work, and stop held-button
+polling so cancellation can finish while the child domain exists.
+Keep the wake event active when another run is pending.
+
+The I2C core already owns the wakeup source. Upstream ignores the
+duplicate registration error. In testing on an Echo Dot (5th gen)
+with CPLD45575, checking that error instead made probe fail with
+-EEXIST. Drop the duplicate call and keep wake event accounting.
+---
+ drivers/gpio/gpio-amzncpld.c | 36 +++++++++++++++++++++++++-----------
+ 1 file changed, 25 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/gpio/gpio-amzncpld.c b/drivers/gpio/gpio-amzncpld.c
+index 31c7045..cf75726 100644
+--- a/drivers/gpio/gpio-amzncpld.c
++++ b/drivers/gpio/gpio-amzncpld.c
+@@ -159,6 +159,7 @@ struct amzncpld_data {
+ 	bool irq_mask[AMZ_CPLD_GPIO_NR];
+ 	bool ext_irq_mask_pending;
+ 	bool wakeup_capable;
++	bool stopping;
+ 	enum cpld_model model_id;
+ 	const struct amzncpld_regs *regs;
+ };
+@@ -624,7 +625,8 @@ static void amzncpld_irq_work_func(struct work_struct *work)
+ 	 * when a button is pressed. This is an ugly workaround to keep trying
+ 	 * clear the button interrupt.
+ 	 */
+-	while (1) {
++	/* A held button must not keep cancel_delayed_work_sync waiting. */
++	while (!READ_ONCE(data->stopping)) {
+ 		if (amzncpld_irq_status_read_and_clear(data, &cur_status))
+ 			goto out;
+ 		cur_status &= irq_mask;
+@@ -658,8 +660,10 @@ rising_edge:
+ 	if (pending)
+ 		amzncpld_handle_irqs(data, pending);
+ out:
+-	if (data->wakeup_capable)
+-		pm_relax(&data->client->dev);
++	mutex_lock(&data->lock);
++	if (data->wakeup_capable && !delayed_work_pending(&data->work))
++		pm_relax(data->dev);
++	mutex_unlock(&data->lock);
+ 
+ 	dev_dbg(data->dev, "%s: exit\n", __func__);
+ }
+@@ -671,26 +675,40 @@ static irqreturn_t amzncpld_irq_handler(int irq, void *d)
+ 
+ 	dev_dbg(data->dev, "%s: enter\n", __func__);
+ 
++	mutex_lock(&data->lock);
+ 	if (data->wakeup_capable)
+ 		pm_stay_awake(&data->client->dev);
+ 
+ 	ret = mod_delayed_work(system_wq, &data->work,
+ 			       msecs_to_jiffies(data->sw_debounce_ms));
+ 
++	mutex_unlock(&data->lock);
+ 	dev_dbg(data->dev, "%s: mod_delayed_work ret=%d exit\n", __func__, ret);
+ 
+ 	return IRQ_HANDLED;
+ }
+ 
++static void amzncpld_cancel_work(void *arg)
++{
++	struct amzncpld_data *data = arg;
++
++	WRITE_ONCE(data->stopping, true);
++	cancel_delayed_work_sync(&data->work);
++	if (data->wakeup_capable)
++		pm_relax(data->dev);
++}
++
+ static int amzncpld_irq_setup(struct amzncpld_data *data)
+ {
+ 	struct i2c_client *client = data->client;
+ 	int ret;
+ 
+ 	if (client->irq) {
+-		mutex_init(&data->irq_lock);
++		/* devres releases the parent, then work, then the child domain. */
++		ret = devm_add_action_or_reset(data->dev, amzncpld_cancel_work, data);
++		if (ret)
++			return ret;
+ 
+-		INIT_DELAYED_WORK(&data->work, amzncpld_irq_work_func);
+ 		ret = devm_request_threaded_irq(&client->dev,
+ 					client->irq,
+ 					   NULL,
+@@ -784,6 +802,8 @@ static int amzncpld_probe(struct i2c_client *client)
+ 	data->model_id = id->driver_data;
+ 
+ 	mutex_init(&data->lock);
++	mutex_init(&data->irq_lock);
++	INIT_DELAYED_WORK(&data->work, amzncpld_irq_work_func);
+ 	mutex_init(&data->i2c_lock);
+ 	if (of_property_read_u32(client->dev.of_node, "swdebounce-interval",
+ 				&data->sw_debounce_ms))
+@@ -811,7 +831,6 @@ static int amzncpld_probe(struct i2c_client *client)
+ 		goto out;
+ 	}
+ 
+-	device_init_wakeup(&client->dev, data->wakeup_capable);
+ 
+ 	dev_info(&client->dev,
+ 		 "%s cpld chip model=%d sw_debounce_ms=%d probed\n",
+@@ -820,10 +839,6 @@ out:
+ 	return ret;
+ }
+ 
+-static void amzncpld_remove(struct i2c_client *client)
+-{
+-}
+-
+ #ifdef CONFIG_PM_SLEEP
+ static int amzncpld_suspend(struct device *dev)
+ {
+@@ -874,7 +889,6 @@ static struct i2c_driver amzncpld_driver = {
+ #endif
+ 	},
+ 	.probe = amzncpld_probe,
+-	.remove = amzncpld_remove,
+ 	.id_table = amzncpld_id,
+ };
+ 
