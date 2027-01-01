@@ -11,7 +11,7 @@ use pinna_http::{ClientKind, client};
 
 use crate::{
     chat::{self, Chat},
-    config::{self, AssistConfig, Connection, SlotConfig},
+    config::{self, AssistConfig, Connection, SlotConfig, TtsFormat},
     http::{Auth, Endpoint},
     limits::RunLimits,
     presets::{Behaviour, Delegation, PresetId, Slots, preset},
@@ -68,6 +68,20 @@ impl Speech {
     ) -> Option<Speech> {
         let (voice, connection) = resolve(cfg.tts.as_ref(), cfg)?;
         let model = cfg.tts.as_ref().and_then(|slot| slot.speech_model.clone());
+        let options = cfg
+            .tts
+            .as_ref()
+            .map(|slot| slot.tts.clone())
+            .unwrap_or_default();
+        // A hand-edited config may name another format; the adapter only
+        // supports MP3.
+        if options.format != TtsFormat::Mp3 {
+            tracing::warn!(
+                "the text-to-speech slot asks for {:?}, and only MP3 is supported; the slot isn't used",
+                options.format
+            );
+            return None;
+        }
         let row = preset(connection.preset);
         if !row.slots.tts {
             return None;
@@ -82,6 +96,7 @@ impl Speech {
                 voice.to_owned(),
                 model,
                 language,
+                options,
             ),
             preset: connection.preset,
         })
@@ -183,6 +198,7 @@ fn endpoint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::TtsOptions;
 
     fn connection(id: &str, preset: PresetId) -> Connection {
         Connection {
@@ -199,6 +215,7 @@ mod tests {
             model: model.into(),
             checked: 1,
             speech_model: None,
+            tts: TtsOptions::default(),
         }
     }
 
@@ -239,5 +256,20 @@ mod tests {
         // The voice alone still builds, for a Speak.
         let speech = Speech::build(&cfg, &Secrets::default(), || true).unwrap();
         assert_eq!(speech.preset, PresetId::OpenAi);
+    }
+
+    #[test]
+    fn a_format_other_than_mp3_builds_no_voice() {
+        let mut tts = slot("openai", "nova");
+        tts.tts.format = TtsFormat::Wav;
+        let cfg = AssistConfig {
+            connections: vec![connection("openai", PresetId::OpenAi)],
+            stt: Some(slot("openai", "whisper-1")),
+            chat: Some(slot("openai", "gpt-test")),
+            tts: Some(tts),
+            ..AssistConfig::default()
+        };
+        assert!(Speech::build(&cfg, &Secrets::default(), || true).is_none());
+        assert!(Pipeline::build(&cfg, &Secrets::default(), || true).is_none());
     }
 }

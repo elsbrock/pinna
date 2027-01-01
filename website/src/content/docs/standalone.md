@@ -105,6 +105,18 @@ off. Under **Brain**, select **Advanced**, under **Thinking** choose
 **None**, and select **Save**. **None** also answers fastest. **Thinking** is there for OpenAI and
 the other services that speak OpenAI's API; **Service default** sends nothing.
 
+Under **Text-to-speech**, select **Advanced** to set how an OpenAI-compatible
+voice speaks:
+
+- **Speed**: 50% to 200% speed factor. 100% is the model's default.
+- **Format**: audio format to request from the service. Only MP3 supported for
+  now.
+- **Delivery instructions**: additional instructions to control the voice of
+  the generated audio. Some services ignore or refuse that.
+
+Select **Save and check** to save them with the voice. If the check fails, the
+satellite keeps the voice and settings it had.
+
 A key goes to the satellite and never comes back: the page shows only that it
 is set, with its last four characters. A key belongs to the address it was
 entered for. If you change a connection's address, enter the key again.

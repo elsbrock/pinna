@@ -12,7 +12,10 @@ use futures_util::StreamExt;
 use pinna_http::reqwest;
 use tokio::sync::mpsc;
 
-use crate::{error::ProviderError, http::Endpoint, presets::SpeechProtocol, reply::SpeechAudio};
+use crate::{
+    config::TtsOptions, error::ProviderError, http::Endpoint, presets::SpeechProtocol,
+    reply::SpeechAudio,
+};
 
 pub mod elevenlabs;
 pub mod openai;
@@ -20,8 +23,8 @@ pub mod openai;
 pub use elevenlabs::ElevenLabsTts;
 pub use openai::OpenAiTts;
 
-/// The adapter for a protocol: its own model, the owner's voice and, for
-/// ElevenLabs, the language.
+/// The adapter for a protocol: its own model, the owner's voice, the
+/// language for ElevenLabs, and the Advanced settings for OpenAI.
 /// `model` is the slot's own text-to-speech model; `None` is the preset's.
 pub fn adapter(
     protocol: SpeechProtocol,
@@ -29,10 +32,11 @@ pub fn adapter(
     voice: String,
     model: Option<String>,
     language: Option<String>,
+    options: TtsOptions,
 ) -> Arc<dyn Tts> {
     let model = model.unwrap_or_else(|| protocol.tts_model().to_owned());
     match protocol {
-        SpeechProtocol::OpenAi => Arc::new(OpenAiTts::new(endpoint, model, voice)),
+        SpeechProtocol::OpenAi => Arc::new(OpenAiTts::new(endpoint, model, voice, options)),
         SpeechProtocol::ElevenLabs => {
             Arc::new(ElevenLabsTts::new(endpoint, model, voice, language))
         }

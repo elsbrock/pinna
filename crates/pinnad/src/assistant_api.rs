@@ -36,9 +36,12 @@ use pinna_api::{
     StopPlayingBabyMonitorResponse, TurnOffBabyMonitorRequest, TurnOffBabyMonitorResponse,
 };
 use pinna_assist::choices::Wanted;
-use pinna_assist::config::{Ack, CalendarKind, Station};
+use pinna_assist::config::{
+    Ack, CalendarKind, Station, TtsFormat as ConfigTtsFormat, TtsOptions as ConfigTtsOptions,
+};
 use pinna_assist::presets::{
     self, ChatOverride, ChatProtocol, Delegation, HistoryPolicy, PresetId, Reasoning,
+    SpeechProtocol,
 };
 use pinna_assist::prompt::VOICE_RULES;
 use pinna_http::Secret;
@@ -273,9 +276,9 @@ fn render(v: AssistantView) -> Assistant {
                 ..Default::default()
             })
             .collect(),
-        stt: slot_choice(v.stt),
-        brain: slot_choice(v.chat),
-        tts: slot_choice(v.tts),
+        stt: slot_choice(v.stt, false),
+        brain: slot_choice(v.chat, false),
+        tts: slot_choice(v.tts, true),
         brain_override: MessageField::some(brain_override(&v.chat_override)),
         language: v.language.unwrap_or_default(),
         place: v.place.map_or_else(MessageField::none, |p| {
@@ -376,6 +379,7 @@ fn render(v: AssistantView) -> Assistant {
                     String::new()
                 },
                 web_search: p.web_search,
+                tts_advanced: p.slots.tts && p.speech_protocol == SpeechProtocol::OpenAi,
                 ..Default::default()
             })
             .collect(),
@@ -454,13 +458,64 @@ fn assistant(v: AssistantView) -> MessageField<Assistant, Inline<Assistant>> {
     MessageField::some(render(v))
 }
 
-fn slot_choice(slot: Option<SlotView>) -> MessageField<SlotChoice, Inline<SlotChoice>> {
+/// The Advanced settings as the satellite stores them. Absent is the
+/// defaults.
+fn tts_value(o: Option<&pinna_api::TtsOptions>) -> Result<ConfigTtsOptions, ConnectError> {
+    use pinna_api::TtsFormat as T;
+    let Some(o) = o else {
+        return Ok(ConfigTtsOptions::default());
+    };
+    let format = match o.format.as_known() {
+        Some(T::TTS_FORMAT_UNSPECIFIED | T::TTS_FORMAT_MP3) => ConfigTtsFormat::Mp3,
+        Some(T::TTS_FORMAT_WAV) => ConfigTtsFormat::Wav,
+        Some(T::TTS_FORMAT_PCM) => ConfigTtsFormat::Pcm,
+        Some(T::TTS_FORMAT_OPUS) => ConfigTtsFormat::Opus,
+        Some(T::TTS_FORMAT_AAC) => ConfigTtsFormat::Aac,
+        Some(T::TTS_FORMAT_FLAC) => ConfigTtsFormat::Flac,
+        None => {
+            return Err(ConnectError::invalid_argument("Choose an audio format."));
+        }
+    };
+    Ok(ConfigTtsOptions {
+        speed_percent: u16::try_from(o.speed_percent).unwrap_or(u16::MAX),
+        format,
+        instructions: o.instructions.to_owned(),
+    })
+}
+
+fn tts_message(o: &ConfigTtsOptions) -> pinna_api::TtsOptions {
+    use pinna_api::TtsFormat as T;
+    let format = match o.format {
+        ConfigTtsFormat::Mp3 => T::TTS_FORMAT_MP3,
+        ConfigTtsFormat::Wav => T::TTS_FORMAT_WAV,
+        ConfigTtsFormat::Pcm => T::TTS_FORMAT_PCM,
+        ConfigTtsFormat::Opus => T::TTS_FORMAT_OPUS,
+        ConfigTtsFormat::Aac => T::TTS_FORMAT_AAC,
+        ConfigTtsFormat::Flac => T::TTS_FORMAT_FLAC,
+    };
+    pinna_api::TtsOptions {
+        speed_percent: u32::from(o.speed_percent),
+        format: EnumValue::Known(format),
+        instructions: o.instructions.clone(),
+        ..Default::default()
+    }
+}
+
+fn slot_choice(
+    slot: Option<SlotView>,
+    tts_advanced: bool,
+) -> MessageField<SlotChoice, Inline<SlotChoice>> {
     slot.map_or_else(MessageField::none, |s| {
         MessageField::some(SlotChoice {
             connection: s.connection,
             model: s.model,
             ready: s.ready,
             speech_model: s.speech_model,
+            tts: if tts_advanced {
+                MessageField::some(tts_message(&s.tts))
+            } else {
+                MessageField::default()
+            },
             ..Default::default()
         })
     })
@@ -673,11 +728,13 @@ impl AssistantService for AssistantApi {
         _ctx: RequestContext,
         request: ServiceRequest<'_, SetSlotRequest>,
     ) -> ServiceResult<SetSlotResponse> {
+        let request = request.to_owned_message();
         let kind = slot_kind(&request.slot)?;
         let edit = SlotEdit {
-            connection: request.connection.to_owned(),
-            model: request.model.to_owned(),
-            speech_model: request.speech_model.to_owned(),
+            connection: request.connection,
+            model: request.model,
+            speech_model: request.speech_model,
+            tts: tts_value(request.tts.as_option())?,
         };
         let view = self.service.set_slot(kind, edit).await.map_err(refused)?;
         Response::ok(SetSlotResponse {
@@ -1230,6 +1287,7 @@ mod tests {
         service: Arc<Service>,
         /// What the search found, as the satellite group lists it.
         satellites: watch::Sender<Seen>,
+        reminders: Arc<Reminders>,
         _events: mpsc::Receiver<DeviceEvent>,
         _dir: tempfile::TempDir,
     }
@@ -1309,7 +1367,7 @@ mod tests {
             let router = crate::api::router(device).add_service(Arc::new(
                 AssistantApi::new(service.clone(), inputs)
                     .with_satellites(seen, OWN_MAC.into())
-                    .with_reminders(reminders),
+                    .with_reminders(reminders.clone()),
             ));
             let server = Server::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", server.local_addr().unwrap());
@@ -1321,6 +1379,7 @@ mod tests {
                 url,
                 service,
                 satellites,
+                reminders,
                 _events: events,
                 _dir: dir,
             }
@@ -1496,6 +1555,93 @@ mod tests {
         assert!(assistant.stt_ready && assistant.brain_ready && assistant.tts_ready);
         assert_eq!(assistant.label, "openai: gpt-test");
         assert_eq!(assistant.last_error, "");
+    }
+
+    #[tokio::test]
+    async fn the_voice_options_are_saved_and_returned() {
+        let d = Device::start().await;
+        let server = FakeServer::start().await;
+        let mut a = d.ready(&server).await;
+        let id = a.connections[0].id.clone();
+        let options = |speed, format, instructions: &str| {
+            MessageField::some(pinna_api::TtsOptions {
+                speed_percent: speed,
+                format: EnumValue::Known(format),
+                instructions: instructions.into(),
+                ..Default::default()
+            })
+        };
+
+        passing(&server, AssistantSlot::ASSISTANT_SLOT_TTS);
+        a = assistant!(d.assistant.set_slot(SetSlotRequest {
+            slot: EnumValue::Known(AssistantSlot::ASSISTANT_SLOT_TTS),
+            connection: id.clone(),
+            model: "nova".into(),
+            tts: options(150, pinna_api::TtsFormat::TTS_FORMAT_MP3, "Speak warmly.",),
+            ..Default::default()
+        }))
+        .unwrap();
+        let tts = a.tts.as_option().unwrap().tts.as_option().unwrap();
+        assert_eq!(tts.speed_percent, 150);
+        assert_eq!(
+            tts.format.as_known(),
+            Some(pinna_api::TtsFormat::TTS_FORMAT_MP3)
+        );
+        assert_eq!(tts.instructions, "Speak warmly.");
+        let sent: serde_json::Value =
+            serde_json::from_slice(&server.requests().last().unwrap().body).unwrap();
+        assert_eq!(sent["speed"], 1.5);
+        assert_eq!(sent["instructions"], "Speak warmly.");
+
+        // The same options come back from a fresh read.
+        let read = d
+            .assistant
+            .get_assistant(GetAssistantRequest::default())
+            .await
+            .unwrap()
+            .into_view()
+            .to_owned_message()
+            .assistant
+            .into_option()
+            .unwrap();
+        let tts = read.tts.as_option().unwrap().tts.as_option().unwrap();
+        assert_eq!(tts.speed_percent, 150);
+        assert_eq!(tts.instructions, "Speak warmly.");
+
+        // Only MP3 is accepted, and a refused save keeps the old settings.
+        passing(&server, AssistantSlot::ASSISTANT_SLOT_TTS);
+        let refused = d
+            .assistant
+            .set_slot(SetSlotRequest {
+                slot: EnumValue::Known(AssistantSlot::ASSISTANT_SLOT_TTS),
+                connection: id.clone(),
+                model: "nova".into(),
+                tts: options(150, pinna_api::TtsFormat::TTS_FORMAT_WAV, "Speak warmly."),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidArgument);
+        assert_eq!(
+            refused.message.as_deref(),
+            Some("Only MP3 is supported for text-to-speech.")
+        );
+        let tts = d.service.view().tts.unwrap().tts;
+        assert_eq!(tts.speed_percent, 150);
+        assert_eq!(tts.instructions, "Speak warmly.");
+
+        // The proto's absent speed (0) is normal speed.
+        passing(&server, AssistantSlot::ASSISTANT_SLOT_TTS);
+        a = assistant!(d.assistant.set_slot(SetSlotRequest {
+            slot: EnumValue::Known(AssistantSlot::ASSISTANT_SLOT_TTS),
+            connection: id,
+            model: "nova".into(),
+            tts: options(0, pinna_api::TtsFormat::TTS_FORMAT_UNSPECIFIED, ""),
+            ..Default::default()
+        }))
+        .unwrap();
+        let tts = a.tts.as_option().unwrap().tts.as_option().unwrap();
+        assert_eq!(tts.speed_percent, 100);
     }
 
     #[tokio::test]
@@ -2018,6 +2164,10 @@ mod tests {
         assert!(!openclaw.web_search);
         let anthropic = a.presets.iter().find(|p| p.id == "anthropic").unwrap();
         assert!(anthropic.web_search);
+        let openai = a.presets.iter().find(|p| p.id == "openai").unwrap();
+        assert!(openai.tts_advanced);
+        let elevenlabs = a.presets.iter().find(|p| p.id == "elevenlabs").unwrap();
+        assert!(!elevenlabs.tts_advanced);
         assert_eq!(openclaw.model, "openclaw/default");
         assert_eq!(openclaw.base_url, "http://<host>:<port>/v1");
         assert_eq!(a.presets.len(), presets::presets().len());
@@ -2240,5 +2390,84 @@ mod tests {
         d.assistant.delete_reminder(delete()).await.unwrap();
         let gone = d.assistant.delete_reminder(delete()).await.unwrap_err();
         assert_eq!(gone.code, ErrorCode::NotFound);
+    }
+
+    #[tokio::test]
+    async fn changing_the_voice_options_leaves_reminders_alone() {
+        let d = Device::start().await;
+        let server = FakeServer::start().await;
+        let mut a = d.ready(&server).await;
+        let id = a.connections[0].id.clone();
+        let tomorrow = jiff::Timestamp::now()
+            .to_zoned(TimeZone::UTC)
+            .date()
+            .tomorrow()
+            .unwrap();
+
+        d.device
+            .update_settings(UpdateSettingsRequest {
+                time_zone: Some("UTC".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        for _ in 0..50 {
+            if d.service.time_zone().is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        passing(&server, AssistantSlot::ASSISTANT_SLOT_TTS);
+        let reminder = d
+            .assistant
+            .set_reminder(SetReminderRequest {
+                list: EVERYONE.into(),
+                at: format!("{tomorrow}T07:00"),
+                repeat: "once".into(),
+                text: "call the plumber".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .into_view()
+            .to_owned_message()
+            .reminder
+            .into_option()
+            .unwrap();
+        let path = d.reminders.audio_path(&reminder.id).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        passing(&server, AssistantSlot::ASSISTANT_SLOT_TTS);
+        a = assistant!(d.assistant.set_slot(SetSlotRequest {
+            slot: EnumValue::Known(AssistantSlot::ASSISTANT_SLOT_TTS),
+            connection: id,
+            model: "nova".into(),
+            tts: MessageField::some(pinna_api::TtsOptions {
+                speed_percent: 150,
+                format: EnumValue::Known(pinna_api::TtsFormat::TTS_FORMAT_MP3),
+                instructions: "Speak warmly.".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }))
+        .unwrap();
+        assert_eq!(
+            a.tts
+                .as_option()
+                .unwrap()
+                .tts
+                .as_option()
+                .unwrap()
+                .speed_percent,
+            150
+        );
+
+        assert_eq!(d.reminders.audio_path(&reminder.id), Some(path.clone()));
+        assert_eq!(std::fs::read(path).unwrap(), before);
+        assert_eq!(
+            d.reminders.get(&reminder.id).unwrap().text.as_deref(),
+            Some("call the plumber")
+        );
     }
 }

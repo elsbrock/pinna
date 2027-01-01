@@ -15,6 +15,7 @@ import {
   type SetCalendarRequestSchema,
   type SetConnectionRequestSchema,
   type SetMcpServerRequestSchema,
+  type TtsOptionsSchema,
   type UpdateAssistantRequestSchema,
 } from "../gen/pinna/v1/assistant_pb.ts";
 import type { SlotKey } from "./assistant.ts";
@@ -116,10 +117,17 @@ class AssistantSetup {
     return list;
   }
 
-  /** Point a slot at a connection; it is saved only when its check passes. */
-  async setSlot(key: SlotKey, connection: string, model: string, speechModel = "") {
+  /** Point a slot at a connection; it is saved only when its check passes.
+   *  A text-to-speech edit carries the stored Advanced settings. */
+  async setSlot(
+    key: SlotKey,
+    connection: string,
+    model: string,
+    speechModel = "",
+    tts?: MessageInitShape<typeof TtsOptionsSchema>,
+  ) {
     const refused = await this.#edit(
-      () => client.setSlot({ slot: SLOT[key], connection, model, speechModel }),
+      () => client.setSlot({ slot: SLOT[key], connection, model, speechModel, tts }),
       "Checked and saved",
     );
     if (!refused) {

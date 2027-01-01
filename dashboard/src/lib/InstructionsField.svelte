@@ -13,6 +13,7 @@
     hint,
     error = null,
     disabled = false,
+    allowOver = false,
     oninput,
     onkeydown,
   }: {
@@ -23,17 +24,21 @@
     hint: string;
     error?: string | null;
     disabled?: boolean;
+    /** A stored value may be longer than `max`; keep it while it is not
+     *  edited, so the rest of the form can still be saved. */
+    allowOver?: boolean;
     oninput?: () => void;
     onkeydown?: (e: KeyboardEvent) => void;
   } = $props();
 
-  const tooLong = $derived(max > 0 && chars(value) > max);
+  const over = $derived(max > 0 && chars(value) > max);
+  const tooLong = $derived(over && !allowOver);
 </script>
 
 <div class="pn-field" data-invalid={error || tooLong ? "" : undefined}>
   <div class="label-line">
     <label class="pn-field-label" for={id}>{label}</label>
-    <span id="{id}-count" class="count" class:is-over={tooLong}>{countOf(value, max)}</span>
+    <span id="{id}-count" class="count" class:is-over={over}>{countOf(value, max)}</span>
   </div>
   <textarea
     {id}
@@ -49,7 +54,8 @@
   ></textarea>
   {#if error}<span class="pn-field-error" role="alert"><Icon name="alert" />{error}</span>{/if}
   <span id="{id}-hint" class="pn-field-hint">
-    {#if tooLong}Too long to save: at most {max.toLocaleString("en")} characters.{:else}{hint}{/if}
+    {#if tooLong}Too long to save: at most {max.toLocaleString("en")} characters.{:else if over}Saved with more than
+      {max.toLocaleString("en")} characters. It stays while you don't change it; shorten it to edit.{:else}{hint}{/if}
   </span>
 </div>
 

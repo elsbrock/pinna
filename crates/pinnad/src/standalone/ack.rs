@@ -19,7 +19,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use pinna_assist::config::{Ack, AssistConfig};
 use pinna_assist::pipeline::Pipeline;
-use pinna_assist::presets::PresetId;
+use pinna_assist::presets::{PresetId, SpeechProtocol, preset};
 use pinna_assist::reply::AudioBody;
 use pinna_assist::tts::Tts;
 use sha2::{Digest, Sha256};
@@ -146,6 +146,10 @@ pub struct Source {
     model: String,
     language: Option<String>,
     phrase: String,
+    /// The speed that names the acknowledgment, for an OpenAI voice.
+    speed_percent: Option<u16>,
+    /// The delivery instructions that name it, for an OpenAI voice.
+    instructions: Option<String>,
 }
 
 impl Source {
@@ -166,12 +170,21 @@ impl Source {
             .iter()
             .find(|connection| connection.id == slot.connection)?;
         let language = config.language.clone();
+        let (speed_percent, instructions) = match preset(connection.preset).speech_protocol {
+            SpeechProtocol::OpenAi => (
+                Some(slot.tts.speed_percent),
+                Some(slot.tts.instructions.clone()),
+            ),
+            SpeechProtocol::ElevenLabs => (None, None),
+        };
         Some(Self {
             preset: connection.preset,
             base_url: connection.base_url.clone(),
             voice: slot.model.clone(),
             model: slot.speech_model.clone().unwrap_or_default(),
             phrase: phrase(&config.ack, language.as_deref()),
+            speed_percent,
+            instructions,
             language,
         })
     }
@@ -193,7 +206,23 @@ impl Source {
         // The model only when the slot names one, so the files made before
         // it could be named keep their names.
         let model = (!self.model.is_empty()).then_some(self.model.as_str());
-        for part in parts.into_iter().chain(model) {
+        // Likewise the Advanced settings: only a non-default OpenAI setting
+        // changes the name; another protocol's stored values do not.
+        let openai = preset(self.preset).speech_protocol == SpeechProtocol::OpenAi;
+        let speed = self
+            .speed_percent
+            .filter(|speed| openai && *speed != 100)
+            .map(|speed| speed.to_string());
+        let instructions = self
+            .instructions
+            .as_deref()
+            .filter(|text| openai && !text.is_empty());
+        for part in parts
+            .into_iter()
+            .chain(model)
+            .chain(speed.as_deref())
+            .chain(instructions)
+        {
             // Length first, so the parts can't run into each other.
             hash.update((part.len() as u64).to_le_bytes());
             hash.update(part.as_bytes());
@@ -385,7 +414,7 @@ mod tests {
 
     use bytes::Bytes;
     use futures::future::BoxFuture;
-    use pinna_assist::config::{Connection, SlotConfig};
+    use pinna_assist::config::{Connection, SlotConfig, TtsOptions};
     use pinna_assist::error::{ProviderError, Reason, Slot};
     use pinna_assist::reply::{AudioKind, SpeechAudio};
     use pinna_assist::secrets::Secrets;
@@ -449,6 +478,8 @@ mod tests {
             model: String::new(),
             language: Some("de".into()),
             phrase: phrase.into(),
+            speed_percent: None,
+            instructions: None,
         }
     }
 
@@ -550,6 +581,14 @@ mod tests {
                 model: "gpt-4o-mini-tts".into(),
                 ..base.clone()
             },
+            Source {
+                speed_percent: Some(150),
+                ..base.clone()
+            },
+            Source {
+                instructions: Some("Speak warmly.".into()),
+                ..base.clone()
+            },
             source("Moment."),
         ];
         let names: BTreeSet<String> = others.iter().map(Source::file_name).collect();
@@ -558,6 +597,25 @@ mod tests {
         // Without a model of its own, the name is the one made before the
         // model could be chosen, so a cached phrase isn't synthesised again.
         assert_eq!(name, "ack-e0351b0e25a91b8f.mp3");
+
+        // The default options name the file as before they existed.
+        let defaults = Source {
+            speed_percent: Some(100),
+            instructions: Some(String::new()),
+            ..base.clone()
+        };
+        assert_eq!(defaults.file_name(), name);
+        // An ElevenLabs preset's stored options don't change the name either.
+        let elevenlabs = Source {
+            preset: PresetId::ElevenLabs,
+            ..base.clone()
+        };
+        let stored = Source {
+            speed_percent: Some(150),
+            instructions: Some("Speak warmly.".into()),
+            ..elevenlabs.clone()
+        };
+        assert_eq!(stored.file_name(), elevenlabs.file_name());
     }
 
     #[test]
@@ -582,18 +640,21 @@ mod tests {
                 model: "whisper-1".into(),
                 checked: 1,
                 speech_model: None,
+                tts: TtsOptions::default(),
             }),
             chat: Some(SlotConfig {
                 connection: "brain".into(),
                 model: "gpt-test".into(),
                 checked: 1,
                 speech_model: None,
+                tts: TtsOptions::default(),
             }),
             tts: Some(SlotConfig {
                 connection: "speech".into(),
                 model: "nova".into(),
                 checked: 1,
                 speech_model: None,
+                tts: TtsOptions::default(),
             }),
             language: Some("de-DE".into()),
             ..AssistConfig::default()
@@ -613,10 +674,27 @@ mod tests {
                 model: String::new(),
                 language: Some("de-DE".into()),
                 phrase: "Einen Moment.".into(),
+                speed_percent: Some(100),
+                instructions: Some(String::new()),
             })
         );
         assert_eq!(wanted(&agent, false), None);
         assert_eq!(wanted(&config(PresetId::OpenAi), true), None);
+
+        // An ElevenLabs voice doesn't carry the stored options in the
+        // acknowledgment.
+        let mut elevenlabs = agent.clone();
+        elevenlabs.connections[0].preset = PresetId::ElevenLabs;
+        elevenlabs.connections[0].base_url = "https://api.elevenlabs.io".into();
+        elevenlabs.tts.as_mut().unwrap().tts = TtsOptions {
+            speed_percent: 150,
+            instructions: "Speak warmly.".into(),
+            ..TtsOptions::default()
+        };
+        let source = wanted(&elevenlabs, true).unwrap();
+        assert_eq!(source.speed_percent, None);
+        assert_eq!(source.instructions, None);
+
         let off = AssistConfig {
             ack: Ack {
                 enabled: false,
