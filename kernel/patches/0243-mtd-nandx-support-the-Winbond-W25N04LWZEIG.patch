@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cheezleaus <373728872+Cheezleaus@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 21:43:28 +0800
+Subject: [PATCH] mtd: nandx: support the Winbond W25N04LWZEIG
+
+An Echo Dot (5th gen) with ID ef b2 23 crashed in the unknown-device
+fallback. With geometry alone, page 832 still had its UBI header four
+bytes late. Set and verify buffer mode with on-die ECC off at probe
+and resume for this exact part. With the resume fix, B0 stayed at
+0x08 across resume and UBI attached.
+---
+ drivers/mtd/nandx/core/nand/device_spi.c | 24 ++++++++++++++++
+ drivers/mtd/nandx/core/nand/nand_spi.c   | 35 ++++++++++++++++++++++++
+ 2 files changed, 59 insertions(+)
+
+diff --git a/drivers/mtd/nandx/core/nand/device_spi.c b/drivers/mtd/nandx/core/nand/device_spi.c
+index c09e687..ce72da8 100644
+--- a/drivers/mtd/nandx/core/nand/device_spi.c
++++ b/drivers/mtd/nandx/core/nand/device_spi.c
+@@ -57,6 +57,12 @@ static struct nand_endurance spi_endurance = {
+ 	.max_bitflips = 1
+ };
+ 
++static struct nand_endurance spi_endurance_w25n04lw = {
++	.pe_cycle = 60000,
++	.ecc_req = 1,
++	.max_bitflips = 1
++};
++
+ /* array_busy, write_protect, erase_fail, program_fail */
+ static struct nand_status spi_status[] = {
+ 	{
+@@ -118,6 +124,24 @@ static struct device_spi spi_nand[] = {
+ 		SNAND_FREQ_104M,
+ 		SNAND_DELAY_MODE2
+ 	},
++	{
++		NAND_DEVICE("W25N04LWZEIG",
++			    NAND_PACK_ID(0xef, 0xb2, 0x23, 0, 0, 0, 0, 0),
++			    3, 0, 3, 3,
++			    1, 1, 1, 2048, KB(256), KB(4), 256, 1,
++			    &spi_cmds, &spi_addressing, &spi_status[0],
++			    &spi_endurance_w25n04lw, &spi_array_timing),
++		{
++			NAND_SPI_PROTECT(0xa0, 1, 2, 6),
++			NAND_SPI_CONFIG(0xb0, 4, 6, 0),
++			NAND_SPI_STATUS(0xc0, 4, 5),
++			NAND_SPI_STRENGTH(0xb0, 2, 1),
++			NAND_SPI_CHARACTER(0xff, 0xff, 0xff, 0xff)
++		},
++		&spi_extend_cmds, 0xff, 0xff,
++		SNAND_FREQ_104M,
++		SNAND_DELAY_MODE2
++	},
+ 	{
+ 		NAND_DEVICE("MX35LF1G",
+ 			    NAND_PACK_ID(0xc2, 0x12, 0x21, 0, 0, 0, 0, 0),
+diff --git a/drivers/mtd/nandx/core/nand/nand_spi.c b/drivers/mtd/nandx/core/nand/nand_spi.c
+index b7412a6..4ea2f22 100644
+--- a/drivers/mtd/nandx/core/nand/nand_spi.c
++++ b/drivers/mtd/nandx/core/nand/nand_spi.c
+@@ -135,6 +135,33 @@ static int nand_spi_set_config(struct nand_base *nand, u8 addr, u8 mask,
+ 	return (val == configs) ? 0 : -EFAULT;
+ }
+ 
++static int nand_spi_winbond_buffer_mode(struct nand_base *nand)
++{
++	struct device_spi *dev = device_to_spi(nand->dev);
++	u8 addr = dev->feature.config.addr;
++	u8 val;
++	int ret;
++
++	if (nand->dev->id_len != 3 ||
++	    nand->dev->id != NAND_PACK_ID(0xef, 0xb2, 0x23, 0, 0, 0, 0, 0))
++		return 0;
++
++	/* The W25N04LW needs buffered reads with the controller doing ECC. */
++	ret = nand_spi_set_config(nand, addr, BIT(3), true);
++	if (ret)
++		return ret;
++
++	ret = nand_spi_set_config(nand, addr, BIT(4), false);
++	if (ret)
++		return ret;
++
++	ret = nand->get_feature(nand, addr, &val, 1);
++	if (ret)
++		return ret;
++
++	return (val & (BIT(3) | BIT(4))) == BIT(3) ? 0 : -EFAULT;
++}
++
+ static int nand_spi_get_strength(struct nand_base *nand,
+ 		u8 addr, u8 mask, u8 value_shift)
+ {
+@@ -724,6 +751,10 @@ int nand_chip_spi_resume(struct nand_chip *chip)
+ 	if (ret)
+ 		return ret;
+ 
++	ret = nand_spi_winbond_buffer_mode(nand);
++	if (ret)
++		return ret;
++
+ 	format.page_size = nand->dev->page_size;
+ 	format.spare_size = nand->dev->spare_size;
+ 	format.ecc_req = nand->dev->endurance->ecc_req;
+@@ -815,6 +846,10 @@ struct nand_base *nand_init(struct nand_chip *chip)
+ 	if (ret)
+ 		goto err;
+ 
++	ret = nand_spi_winbond_buffer_mode(nand);
++	if (ret)
++		goto err;
++
+ 	mask = GENMASK(dev->feature.strength.ds_bit1,
+ 		dev->feature.strength.ds_bit0);
+ 	chip->strength_mode = nand_spi_get_strength(nand,
