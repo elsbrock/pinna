@@ -224,8 +224,10 @@ pub fn micpga_fallback(cmd: &MixerCmd) -> Option<MixerCmd> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpeakerProfile {
     pub codec: Codec,
-    /// Use the external AUX path on the Echo Dot (2nd gen).
+    /// Use the external AUX path.
     pub headphone: bool,
+    /// The Echo (2nd gen) needs GPIO124 low on AUX regardless of speaker tuning.
+    pub echo2_aux: bool,
     /// Kernel "Speaker Codec Profile": Flat for biscuit (Echo Dot), Radar for
     /// the Echo 2nd gen.
     pub codec_flat: bool,
@@ -244,6 +246,7 @@ impl Default for SpeakerProfile {
         SpeakerProfile {
             codec: Codec::Mt8163Aic,
             headphone: false,
+            echo2_aux: false,
             codec_flat: true,
             hp_driver_gain: 6,
             output_delay: std::time::Duration::ZERO,
@@ -306,7 +309,10 @@ fn mt8163_playback_arm(profile: &SpeakerProfile) -> Vec<MixerCmd> {
     let gain = profile.hp_driver_gain.to_string();
     // Older kernels only know the speaker path. AUX has to fail closed there.
     let output = if profile.headphone {
-        MixerCmd::new("Headphone Output Switch", &["On"])
+        MixerCmd::new(
+            "Headphone Output Switch",
+            &[if profile.echo2_aux { "Echo" } else { "On" }],
+        )
     } else {
         MixerCmd::new("Headphone Output Switch", &["Off"]).optional()
     };
@@ -392,7 +398,15 @@ impl MixerRunner {
             .stderr(Stdio::null())
             .status()
             .await;
-        matches!(status, Ok(s) if s.success())
+        if !matches!(status, Ok(s) if s.success()) {
+            return false;
+        }
+        // An older amixer/kernel pair can accept an unknown enum name as
+        // Off. Require MT8163_AUX_ECHO (2) before opening the playback PCM.
+        if cmd.control == "Headphone Output Switch" && cmd.values == ["Echo"] {
+            return self.read(&cmd.control).await.is_some_and(|v| v == ["2"]);
+        }
+        true
     }
 
     /// A control's current values, `on`/`off` read as `1`/`0`; `None` if
@@ -612,8 +626,14 @@ mod tests {
 
     #[test]
     fn aux_requires_the_kernel_output_control() {
-        for headphone in [false, true] {
+        for (echo2_aux, headphone, expected) in [
+            (false, false, "Off"),
+            (false, true, "On"),
+            (true, false, "Off"),
+            (true, true, "Echo"),
+        ] {
             let cmds = playback_arm(&SpeakerProfile {
+                echo2_aux,
                 headphone,
                 ..Default::default()
             });
@@ -621,7 +641,7 @@ mod tests {
                 .iter()
                 .find(|c| c.control == "Headphone Output Switch")
                 .unwrap();
-            assert_eq!(select.values, [if headphone { "On" } else { "Off" }]);
+            assert_eq!(select.values, [expected]);
             assert_eq!(select.optional, !headphone);
         }
     }
@@ -788,6 +808,23 @@ mod tests {
             };
             assert!(!capture_setup(codec, MICPGA_DEFAULT).is_empty(), "{m:?}");
             assert!(!playback_arm(&profile).is_empty(), "{m:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn echo_aux_requires_the_kernel_to_confirm_the_route() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("amixer");
+        let route = MixerCmd::new("Headphone Output Switch", &["Echo"]);
+        let runner = MixerRunner {
+            bin: bin.to_str().unwrap().into(),
+            card: 0,
+        };
+        for value in [0, 1, 2] {
+            std::fs::write(&bin, format!("#!/bin/sh\necho ': values={value}'\n")).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(runner.run_one(&route).await, value == 2);
         }
     }
 

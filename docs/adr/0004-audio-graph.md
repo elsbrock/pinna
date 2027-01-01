@@ -131,8 +131,12 @@ patch in discussion #7). The vendor device tree names GPIO26 as its contact,
 for an `accdet` driver that Linux lacks. Pinna's kernel turns the pin into a
 gpio-keys switch, `SW_HEADPHONE_INSERT`, high with a plug in: so the Biscuit
 kernel port documents it, and the patch's author checked both directions,
-during playback, on an Echo Dot (2nd gen) (discussion #7, 2026-12-03). The Echo (2nd gen) boots the same
-device tree; its jack is not checked yet. A kernel control, `Headphone Output
+during playback, on an Echo Dot (2nd gen) (discussion #7, 2026-12-03). Both models boot the same
+device tree. With the amplifier off and the codec flat, GPIO124 high played
+through both headphone channels on the Dot but silenced the Echo (2nd gen).
+Driving it low on the Echo restored balanced sound in both ears (issue #15).
+Keep the existing `On` route for the Dot and select `Echo` for the low
+level on the Echo (2nd gen), including when the PCM prepares again. A kernel control, `Headphone Output
 Switch`, sends the DAC to the jack and keeps the speaker amplifier off through
 PCM start and resume. The kernel refuses to change it while the PCM is open.
 The board says which models have the jack (`Audio::aux_output`); the Echo Dot
