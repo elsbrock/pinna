@@ -1084,6 +1084,7 @@ async fn main() -> Result<()> {
         sc.alsa_device = hw.audio.playback.device.into();
         sc.device_rate = hw.audio.playback.rate;
         sc.profile.codec = codec;
+        sc.profile.echo2_aux = hw.model == Model::Echo2;
         sc.pcm_status = pcm_status_path(hw.audio.playback.device, false).or(sc.pcm_status.take());
         // The board's tuning, unless a developer named another.
         let tuning = match cfg.audio.speaker_profile.as_deref() {
