@@ -56,8 +56,8 @@ pub enum Codec {
     /// microphones, the amplifier behind `Ext_Speaker_Amp_Switch`.
     #[default]
     Mt8163Aic,
-    /// The MT8519 Echos: Amazon's AFE routes DL2 to a MAX98396 and a
-    /// TLV320ADC5140 to UL9.
+    /// The MT8519 Echos: Amazon's AFE routes DL2 to a MAX98396 and the
+    /// fitted microphone converter to UL9.
     Mt8519Max98396,
     /// The same with a TAS2764 for the amplifier.
     Mt8519Tas2764,
@@ -123,6 +123,33 @@ fn mt8163_capture_setup(micpga: u32) -> Vec<MixerCmd> {
     v
 }
 
+fn mt8519_routes() -> Vec<MixerCmd> {
+    let mut v = Vec::new();
+    for (out, input) in [(26, 42), (27, 43), (28, 44), (29, 45), (30, 40), (31, 41)] {
+        v.push(MixerCmd::new(&format!("O{out} I{input} Switch"), &["1"]));
+    }
+    v
+}
+
+/// AK5704 capture initialisation, before opening the capture PCM.
+/// Keep the verified codec gain defaults; TI gain controls do not apply.
+pub fn ak5704_capture_setup() -> Vec<MixerCmd> {
+    let mut v = mt8519_routes();
+    for channel in ["1A", "1B", "2A", "2B"] {
+        v.push(MixerCmd::new(
+            &format!("AK5704 ADC{channel} Enable"),
+            &["On"],
+        ));
+    }
+
+    v.push(MixerCmd::new(
+        "AK5704 Clock Mode Select",
+        &["MKCI PLL Mode"],
+    ));
+
+    v
+}
+
 /// The AFE's routes into UL9 and the converter's channels on the MT8519.
 /// TECHO5 (MIT) measured them on one C2N6L4 under Amazon's 5.4 kernel,
 /// 2026-11-21 to 2026-11-23 (TECHO5 discussion #610, `paths_cannoli.go` and
@@ -140,10 +167,7 @@ fn mt8163_capture_setup(micpga: u32) -> Vec<MixerCmd> {
 /// dB, 0 to 42. 20 dB is TECHO5's default: a quiet room read -57 to -60
 /// dBFS rms and speech -46 to -51.
 fn mt8519_capture_setup(micpga: u32) -> Vec<MixerCmd> {
-    let mut v = Vec::new();
-    for (out, input) in [(26, 42), (27, 43), (28, 44), (29, 45), (30, 40), (31, 41)] {
-        v.push(MixerCmd::new(&format!("O{out} I{input} Switch"), &["1"]));
-    }
+    let mut v = mt8519_routes();
     for ch in 1..=3 {
         v.push(MixerCmd::new(&format!("CH{ch}_ASI_EN Switch"), &["1"]).optional());
     }
@@ -462,6 +486,31 @@ mod tests {
         cmds.iter()
             .map(|c| format!("{}={}", c.control, c.values.join(" ")))
             .collect()
+    }
+
+    #[test]
+    fn ak5704_capture_sequence() {
+        let cmds = ak5704_capture_setup();
+
+        assert_eq!(cmds.len(), 11);
+        assert!(cmds.iter().all(|c| !c.optional));
+
+        assert_eq!(
+            flat(&cmds),
+            vec![
+                "O26 I42 Switch=1",
+                "O27 I43 Switch=1",
+                "O28 I44 Switch=1",
+                "O29 I45 Switch=1",
+                "O30 I40 Switch=1",
+                "O31 I41 Switch=1",
+                "AK5704 ADC1A Enable=On",
+                "AK5704 ADC1B Enable=On",
+                "AK5704 ADC2A Enable=On",
+                "AK5704 ADC2B Enable=On",
+                "AK5704 Clock Mode Select=MKCI PLL Mode",
+            ],
+        );
     }
 
     #[test]

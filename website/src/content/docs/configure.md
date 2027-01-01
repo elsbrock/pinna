@@ -122,8 +122,10 @@ How the device introduces itself to Home Assistant.
 
 #### Audio backends
 
-`backend` chooses how `pinnad` reaches the audio hardware. `"auto"` picks the
-first that fits; [Audio](/docs/audio/) explains the audio path.
+`backend` chooses how `pinnad` reaches the audio hardware. On the Echo Dot
+(5th gen), `"auto"` selects `echodot-pipewire` even while the sound card
+and PipeWire are starting. If you deliberately run without PipeWire there,
+select `echodot` explicitly. [Audio](/docs/audio/) explains the audio path.
 
 | Backend | Used when |
 | --- | --- |

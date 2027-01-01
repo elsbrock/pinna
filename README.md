@@ -33,7 +33,8 @@ Pinna fastboot. To install Pinna on those two, follow
 [release](https://github.com/elsbrock/pinna/releases) or building your own,
 backs the device up first, and every step says how to undo it.
 
-The Echo Dot (5th gen) is different. Pinna installs on it from TWRP, with
+The Echo Dot (5th gen) supports both the TLV320ADC5140 and AK5704 microphone
+converters. Pinna detects which one is fitted. It installs from TWRP, with
 the browser installer at [getpinna.dev/install](https://getpinna.dev/install/)
 or with a script. Its USB is on test pads under its foot, and its unlock is
 firebreak, which needs wires soldered to those pads. Pinna doesn't ship

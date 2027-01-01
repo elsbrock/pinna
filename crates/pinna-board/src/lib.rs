@@ -10,6 +10,7 @@
 
 use std::path::Path;
 
+pub mod adc;
 pub mod detect;
 pub mod ring;
 
@@ -495,9 +496,9 @@ pub enum Codec {
     /// are LibreEcho's (micd.c, audio_engine.c).
     Mt8163Aic,
     /// The MT8519 Echos: Amazon's AFE routes DL2 to eTDM2 and a MAX98396
-    /// amplifier, and eTDM1 from a TLV320ADC5140 to UL9, with the speaker's
+    /// amplifier, and eTDM1 from the fitted ADC to UL9, with the speaker's
     /// signal looped back onto UL9 for the echo canceller (kernel patches
-    /// 0210 and 0211, mainline codec drivers).
+    /// 0210, 0211 and 0244).
     Mt8519Max98396,
     /// As [`Codec::Mt8519Max98396`], on the units that carry a TAS2764
     /// instead (kernel patch 0241; issue 14).
@@ -853,8 +854,9 @@ pub static ECHO_2: Board = Board {
 ///   widens them to its 32-bit slots. The amplifier is a MAX98396 or a
 ///   TAS2764, by unit ([`Board::codec`]).
 /// - The microphones are UL9, capture device 9, at 96 kHz: the
-///   TLV320ADC5140's four slots on lanes 0 to 3, then DL2 looped back on
-///   lanes 4 and 5. Lanes 0 to 2 are the three microphones; lane 3, the
+///   ADC's four slots on lanes 0 to 3, then DL2 looped back on
+///   lanes 4 and 5. On the AK5704, microphones occupy lanes 1 to 3.
+///   On the TLV320ADC5140, lanes 0 to 2 are the three microphones; lane 3, the
 ///   converter's unwired fourth input, stays digitally silent. The loopback
 ///   leads the microphones by 0.5 ms with the same polarity.
 pub static ECHO_DOT_5: Board = Board {
@@ -930,7 +932,7 @@ pub static ECHO_DOT_5: Board = Board {
 /// the same points are turned to Pinna's frame, x toward the front.
 const ECHO_DOT_5_MICS: Mics = Mics {
     count: 3,
-    // Lane 3 is the converter's unwired fourth input; DL2's left and right
+    // Both converters occupy four slots. DL2's left and right
     // channel come back on lanes 4 and 5 (TECHO5, Amazon's 5.4 kernel).
     loopback_at: 4,
     loopback: &[Channel::Left, Channel::Right],

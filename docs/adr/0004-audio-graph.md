@@ -287,10 +287,12 @@ beamformer about 5 %, estimated from host timings against that.
 
 ## Consequences
 
-- pinnad drives ALSA directly for both directions (`EchoDot` backend) when the
-  PipeWire socket is absent at startup. The choice is made once. A graph that
-  runs without `dot_wake` is caught by the raw-lane fallback; one that fails
-  altogether is not.
+- On MT8163 with the card present and no PipeWire socket at startup, pinnad
+  selects direct ALSA for both directions. On MT8519 (ADR 0035), `auto`
+  selects `EchoDotPipeWire` even before the card or socket appears. This
+  keeps the capture task alive without competing with the graph for UL9.
+  Only capture waits for a unique ADC binding. The raw-lane fallback can
+  handle a missing `dot_wake` node but still needs PipeWire.
 - The first seconds of new audio are not fully cancelled while the canceller
   adapts: at its step of 0.1 it gains about 3 dB a second on noise (ADR 0033).
 - Leftover echo during replies and music counts as noise or speech for the

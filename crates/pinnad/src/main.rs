@@ -65,6 +65,7 @@ use pinna_audio::{
 };
 use pinna_esphome::{DeviceConfig, DeviceEvent, EsphomeHandle};
 use pinna_hal::anim::Effect;
+use pinna_hal::board::adc::{self, CaptureAdc};
 use pinna_hal::board::{Board, Model, Soc, SpeakerTuning};
 use pinna_hal::led::{LedHandle, MockLeds, RING_PIXELS, Rgb};
 use tokio::sync::{mpsc, watch};
@@ -230,7 +231,7 @@ fn tune_speaker(sc: &mut SpeakerConfig, audio: &pinna_hal::board::Audio, tuning:
 }
 
 /// What the board's capture PCM delivers, for the microphone front end.
-fn capture_format(board: &Board) -> Result<CaptureFormat> {
+fn capture_format(board: &Board, adc: Option<CaptureAdc>) -> Result<CaptureFormat> {
     let pcm = board.audio.capture;
     Ok(CaptureFormat {
         rate: pcm.rate,
@@ -244,7 +245,10 @@ fn capture_format(board: &Board) -> Result<CaptureFormat> {
                 board.model.name()
             ),
         },
-        mic_lanes: (0..board.mics.count).collect(),
+        mic_lanes: match adc {
+            Some(adc) => adc.mic_lanes().to_vec(),
+            None => (0..board.mics.count).collect(),
+        },
     })
 }
 
@@ -263,26 +267,31 @@ fn driver_board(board: Option<&'static Board>, soc: Option<Soc>) -> Result<&'sta
 }
 
 /// The raw lanes as PipeWire's `dot_mics` hands them to `pw-record`: every
-/// lane of the board's capture PCM as 24-bit samples at 16 kHz, the
-/// microphones first. The graph's clock sets the rate, not the sound card's
+/// lane of the board's capture PCM as 24-bit samples at 16 kHz. The graph's clock sets the rate, not the sound card's
 /// (the Echo Dot (5th gen)'s PCM is 96 kHz, S32_LE).
-fn raw_lanes_format(board: &Board) -> CaptureFormat {
+fn raw_lanes_format(board: &Board, adc: Option<CaptureAdc>) -> CaptureFormat {
     CaptureFormat {
         rate: pinna_audio::dsp::SAMPLE_RATE,
         channels: board.audio.capture.channels,
         sample: SampleFormat::S24_3Le,
-        mic_lanes: (0..board.mics.count).collect(),
+        mic_lanes: match adc {
+            Some(adc) => adc.mic_lanes().to_vec(),
+            None => (0..board.mics.count).collect(),
+        },
     }
 }
 
 /// `card` is the board's sound card id ([`pinna_hal::board::Audio`]).
-fn audio_backend(spec: &str, card: &str) -> Option<Backend> {
+fn audio_backend(spec: &str, card: &str, soc: Soc) -> Option<Backend> {
     match spec {
         "none" => None,
         "echodot" => Some(Backend::EchoDot),
         "echodot-pipewire" => Some(Backend::EchoDotPipeWire),
         "pipewire" => Some(Backend::PipeWire),
         s if s.starts_with("wav:") => Some(Backend::WavFile(PathBuf::from(&s[4..]))),
+        // The MT8519 graph owns the PCM. The card and socket may both
+        // appear after startup, so do not race PipeWire by opening ALSA.
+        "auto" if soc == Soc::Mt8519 => Some(Backend::EchoDotPipeWire),
         _ => {
             let cards = std::fs::read_to_string("/proc/asound/cards").unwrap_or_default();
             if cards.contains(card) {
@@ -422,12 +431,36 @@ fn feed_detector(
     d.push_with(frame, on_block)
 }
 
+/// I2C binding can finish after pinnad starts. Only the capture task waits.
+/// Ambiguous or unknown bindings must never select a default channel map.
+async fn configure_capture_adc(
+    capture: &mut CaptureConfig,
+    mut detect: impl FnMut() -> Option<CaptureAdc>,
+) {
+    let adc = if let Some(adc) = detect() {
+        adc
+    } else {
+        tracing::warn!("Waiting for a unique MT8519 microphone ADC binding");
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            if let Some(adc) = detect() {
+                break adc;
+            }
+        }
+    };
+    capture.ak5704 = adc == CaptureAdc::Ak5704;
+    capture.format.mic_lanes = adc.mic_lanes().to_vec();
+    if let Some(raw) = &mut capture.raw_fallback {
+        raw.format.mic_lanes = adc.mic_lanes().to_vec();
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "each is one input of the capture task"
 )]
 async fn capture_loop(
-    (capture, mut gain): (CaptureConfig, CaptureGain),
+    (board, mut capture, mut gain): (&'static Board, CaptureConfig, CaptureGain),
     people: Arc<people::People>,
     mut detector: Option<pinna_wakeword::Detector>,
     speaker: Option<Arc<Speaker>>,
@@ -438,6 +471,28 @@ async fn capture_loop(
     // The words' phrases, for the debugging timeline: the detector knows ids.
     catalogue: Arc<Catalogue>,
 ) {
+    // The newest set of wake words applied (ADR 0013).
+    let mut generation = 0u64;
+    let mut update_keywords =
+        |detector: &mut Option<pinna_wakeword::Detector>,
+         keywords: &mut mpsc::UnboundedReceiver<KeywordSet>| {
+            while let Ok(set) = keywords.try_recv() {
+                if let Some(d) = detector.as_mut()
+                    && set.generation > generation
+                {
+                    generation = set.generation;
+                    d.set_keywords(set.keywords);
+                }
+            }
+        };
+    if board.soc == Soc::Mt8519 && capture.backend.echo_dot_mixer() {
+        configure_capture_adc(&mut capture, || {
+            // Keep consuming keyword changes while the ADC is unavailable.
+            update_keywords(&mut detector, &mut keywords);
+            adc::detect()
+        })
+        .await;
+    }
     let mut stream = match start_capture(capture).await {
         Ok(s) => s,
         Err(e) => {
@@ -485,21 +540,12 @@ async fn capture_loop(
     let mut peak_level = 0.0f32;
     let mut peak_gain = 0.0f32;
     let mut peak_at = std::time::Instant::now();
-    // The newest set of wake words applied (ADR 0013).
-    let mut generation = 0u64;
     let mut detected_at: Option<std::time::Instant> = None;
     // Each wake word's level before the gain (ADR 0026).
     let mut levels = WakeLevel::default();
     while let Some(mut frame) = stream.recv().await {
         // Newly chosen wake words, loaded outside this task.
-        while let Ok(set) = keywords.try_recv() {
-            if let Some(d) = detector.as_mut()
-                && set.generation > generation
-            {
-                generation = set.generation;
-                d.set_keywords(set.keywords);
-            }
-        }
+        update_keywords(&mut detector, &mut keywords);
         if let Some(d) = detector.as_mut() {
             let t = f32::from_bits(shared.threshold.load(Ordering::Relaxed));
             if t > 0.0 && t != d.threshold() {
@@ -904,7 +950,7 @@ async fn main() -> Result<()> {
     // pinnad here is failed at the next start (the loading mark), never
     // again: there is no crash loop.
     let backend = if drivers {
-        audio_backend(&cfg.audio.backend, hw.audio.card)
+        audio_backend(&cfg.audio.backend, hw.audio.card, hw.soc)
     } else {
         None
     };
@@ -1126,7 +1172,7 @@ async fn main() -> Result<()> {
         let mut capture = CaptureConfig::new(b.clone());
         capture.alsa_device = hw.audio.capture.device.into();
         capture.codec = codec;
-        capture.format = capture_format(hw)?;
+        capture.format = capture_format(hw, None)?;
         capture.pw_target = cfg.audio.capture_target.clone();
         // Where PipeWire's stream is missing, and without PipeWire, pinnad
         // mixes the board's microphones itself (ADR 0004).
@@ -1140,7 +1186,7 @@ async fn main() -> Result<()> {
             .filter(|_| cfg.audio.capture_target.is_none())
             .map(|target| pinna_audio::capture::RawFallback {
                 target: target.to_owned(),
-                format: raw_lanes_format(hw),
+                format: raw_lanes_format(hw, None),
                 after: std::time::Duration::from_secs(1),
                 retry_after: std::time::Duration::from_secs(60),
             });
@@ -1149,7 +1195,7 @@ async fn main() -> Result<()> {
             keyword_tx = Some(tx);
         }
         tokio::spawn(capture_loop(
-            (capture, gain),
+            (hw, capture, gain),
             people.clone(),
             detector,
             speaker.clone(),
@@ -1601,6 +1647,32 @@ mod tests {
     }
 
     #[test]
+    fn mt8519_auto_selects_pipewire_without_a_card_or_socket() {
+        assert_eq!(
+            audio_backend("auto", "nonexistent-card", Soc::Mt8519),
+            Some(Backend::EchoDotPipeWire)
+        );
+    }
+
+    #[test]
+    fn explicit_audio_backend_overrides_platform_defaults() {
+        for soc in [Soc::Mt8163, Soc::Mt8519] {
+            for (spec, expected) in [
+                ("none", None),
+                ("echodot", Some(Backend::EchoDot)),
+                ("echodot-pipewire", Some(Backend::EchoDotPipeWire)),
+                ("pipewire", Some(Backend::PipeWire)),
+                (
+                    "wav:test.wav",
+                    Some(Backend::WavFile(PathBuf::from("test.wav"))),
+                ),
+            ] {
+                assert_eq!(audio_backend(spec, "nonexistent-card", soc), expected);
+            }
+        }
+    }
+
+    #[test]
     fn finds_a_group_id_by_name() {
         let groups = "root:x:0:\naudio:x:29:pulse\npinna-stream:x:996:shairport-sync\n";
         assert_eq!(gid_in(groups, "pinna-stream"), Some(996));
@@ -1627,7 +1699,7 @@ mod tests {
         for model in [Model::EchoDot2, Model::Echo2] {
             let hw = model.board();
             assert_eq!(audio_codec(hw.audio.codec), Codec::Mt8163Aic);
-            assert_eq!(capture_format(hw).unwrap(), CaptureFormat::default());
+            assert_eq!(capture_format(hw, None).unwrap(), CaptureFormat::default());
             assert_eq!(hw.audio.playback.device, speaker.alsa_device);
             assert_eq!(hw.audio.playback.rate, speaker.device_rate);
             assert_eq!(
@@ -1652,11 +1724,11 @@ mod tests {
     #[test]
     fn the_raw_fallback_follows_the_boards_lanes() {
         assert_eq!(
-            raw_lanes_format(&pinna_hal::board::ECHO_DOT_2),
+            raw_lanes_format(&pinna_hal::board::ECHO_DOT_2, None),
             CaptureFormat::default()
         );
         let dot5 = &pinna_hal::board::ECHO_DOT_5;
-        let format = raw_lanes_format(dot5);
+        let format = raw_lanes_format(dot5, None);
         assert_eq!(format.channels, 6);
         assert_eq!(format.rate, 16_000);
         assert_eq!(format.mic_lanes, (0..dot5.mics.count).collect::<Vec<_>>());
@@ -1676,6 +1748,99 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn late_adc_binding_configures_capture_and_raw_fallback() {
+        use std::os::unix::fs::symlink;
+        use std::time::Duration;
+
+        let root = tempfile::tempdir().unwrap();
+        let board = Model::EchoDot5.board();
+        let backend = audio_backend("auto", "nonexistent-card", board.soc).unwrap();
+        let target = backend.pw_raw_target().unwrap();
+        let mut capture = CaptureConfig::new(backend);
+        capture.format = capture_format(board, None).unwrap();
+        capture.raw_fallback = Some(pinna_audio::capture::RawFallback {
+            target: target.into(),
+            format: raw_lanes_format(board, None),
+            after: Duration::from_secs(1),
+            retry_after: Duration::from_secs(60),
+        });
+        let ak = root.path().join("4-0010");
+        let ti = root.path().join("4-004c");
+        std::fs::create_dir(&ak).unwrap();
+        std::fs::create_dir(&ti).unwrap();
+        {
+            let ready = configure_capture_adc(&mut capture, || adc::detect_in(root.path()));
+            tokio::pin!(ready);
+            let timeout = Duration::from_secs(3);
+            assert!(tokio::time::timeout(timeout, &mut ready).await.is_err());
+            symlink("unknown", ak.join("driver")).unwrap();
+            assert!(tokio::time::timeout(timeout, &mut ready).await.is_err());
+            std::fs::remove_file(ak.join("driver")).unwrap();
+            symlink("ak5704", ak.join("driver")).unwrap();
+            symlink("tlv320adcx140-codec", ti.join("driver")).unwrap();
+            assert!(tokio::time::timeout(timeout, &mut ready).await.is_err());
+            std::fs::remove_file(ti.join("driver")).unwrap();
+            tokio::time::timeout(timeout, ready).await.unwrap();
+        }
+        assert!(capture.ak5704);
+        assert_eq!(capture.format.mic_lanes, [1, 2, 3]);
+        assert_eq!(
+            capture.raw_fallback.as_ref().unwrap().format.mic_lanes,
+            [1, 2, 3]
+        );
+
+        // The same wait must also recover a late TI binding.
+        std::fs::remove_file(ak.join("driver")).unwrap();
+        {
+            let ready = configure_capture_adc(&mut capture, || adc::detect_in(root.path()));
+            tokio::pin!(ready);
+            let timeout = Duration::from_secs(3);
+            assert!(tokio::time::timeout(timeout, &mut ready).await.is_err());
+            symlink("tlv320adcx140-codec", ti.join("driver")).unwrap();
+            tokio::time::timeout(timeout, ready).await.unwrap();
+        }
+        assert!(!capture.ak5704);
+        assert_eq!(capture.format.mic_lanes, [0, 1, 2]);
+        assert_eq!(
+            capture.raw_fallback.as_ref().unwrap().format.mic_lanes,
+            [0, 1, 2]
+        );
+
+        // An already bound TI converter should not incur a polling delay.
+        let now = tokio::time::Instant::now();
+        configure_capture_adc(&mut capture, || adc::detect_in(root.path())).await;
+        assert_eq!(now, tokio::time::Instant::now());
+        assert!(!capture.ak5704);
+        assert_eq!(capture.format.mic_lanes, [0, 1, 2]);
+        assert_eq!(capture.raw_fallback.unwrap().format.mic_lanes, [0, 1, 2]);
+    }
+
+    #[test]
+    fn ak5704_capture_formats_use_active_microphones() {
+        let board = Model::EchoDot5.board();
+        let adc = Some(CaptureAdc::Ak5704);
+
+        let direct = capture_format(board, adc).unwrap();
+        assert_eq!(direct.mic_lanes, vec![1, 2, 3]);
+        assert_eq!(direct.channels, 6);
+        assert_eq!(direct.rate, 96_000);
+        direct.check().unwrap();
+
+        let raw = raw_lanes_format(board, adc);
+        assert_eq!(raw.mic_lanes, vec![1, 2, 3]);
+        assert_eq!(raw.channels, 6);
+        assert_eq!(raw.rate, 16_000);
+        raw.check().unwrap();
+
+        let ti = Some(CaptureAdc::Tlv320Adc5140);
+        assert_eq!(
+            capture_format(board, ti).unwrap(),
+            capture_format(board, None).unwrap(),
+        );
+        assert_eq!(raw_lanes_format(board, ti), raw_lanes_format(board, None));
+    }
+
     /// A board that captures S16_LE is an error, not a panic.
     #[test]
     fn a_board_capturing_s16_is_refused_with_a_reason() {
@@ -1690,7 +1855,7 @@ mod tests {
             },
             ..ECHO_DOT_2
         };
-        let err = capture_format(&board).unwrap_err();
+        let err = capture_format(&board, None).unwrap_err();
         assert!(err.to_string().contains("S16_LE"), "{err}");
     }
 
@@ -1698,7 +1863,7 @@ mod tests {
     #[test]
     fn every_boards_capture_format_decodes() {
         for model in Model::ALL {
-            capture_format(model.board())
+            capture_format(model.board(), None)
                 .unwrap()
                 .check()
                 .unwrap_or_else(|e| panic!("{model:?}: {e}"));

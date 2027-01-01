@@ -11,7 +11,7 @@ name = ""
 manufacturer = "Pinna"
 
 [audio]
-backend = "auto"          # echodot-pipewire on the device (echodot without the graph), pipewire on a laptop
+backend = "auto"          # echodot-pipewire on MT8519, even while the graph starts
 volume = 50
 # speaker_profile is unset: Radar on the Echo (2nd gen), Flat otherwise.
 wake_sound = false

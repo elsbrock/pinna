@@ -26,6 +26,7 @@ def main():
     linux = Path(sys.argv[1] if len(sys.argv) > 1 else "build/linux").resolve()
     dts = (linux / "arch/arm/boot/dts/mediatek/cannoli-cheesecake.dtsi").read_text()
     dai_sources = [
+        linux / "sound/soc/codecs/ak5704.c",
         linux / "sound/soc/codecs/max98396.c",
         linux / "sound/soc/codecs/tlv320adcx140.c",
     ]
@@ -40,7 +41,7 @@ def main():
     for path in dai_sources:
         source = path.read_text()
         arrays = re.findall(
-            r"static\s+struct\s+snd_soc_dai_driver\s+\w+\[\]\s*=\s*\{(.*?)\n\};",
+            r"(?:static\s+)?struct\s+snd_soc_dai_driver\s+\w+\[\]\s*=\s*\{(.*?)\n\};",
             source,
             re.S,
         )
@@ -57,7 +58,7 @@ def main():
     # Amazon's U-Boot writes its 5.4 names into /sound on every boot (seen on a
     # C2N6L4's UART, 2026-11-24): the machine driver must map them to names
     # the 6.12 codec drivers register, or the card defers forever.
-    uboot_names = ["max98396-aif1-a", "tlv320adc5140-codec-a"]
+    uboot_names = ["ak5704-aif-a", "max98396-aif1-a", "tlv320adc5140-codec-a"]
     if machine.count("mt8519_mendocino_codec_dai_name(") < 3:
         raise SystemExit("Codec DAI names parsed from the device tree are not mapped")
     renamer = function_body(machine, "mt8519_mendocino_codec_dai_name", "const char *")

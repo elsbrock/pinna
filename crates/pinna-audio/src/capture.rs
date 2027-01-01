@@ -29,6 +29,8 @@ pub struct CaptureConfig {
     pub front_end: FrontEndConfig,
     /// Which codec's mixer sequences set the microphones up.
     pub codec: mixer::Codec,
+    /// The microphone converter is independent of the speaker amplifier.
+    pub ak5704: bool,
     /// Echo Dot analogue mic PGA volume (clamped to 80).
     pub micpga: u32,
     pub mixer: MixerRunner,
@@ -59,6 +61,7 @@ impl CaptureConfig {
             backend,
             front_end: FrontEndConfig::default(),
             codec: mixer::Codec::default(),
+            ak5704: false,
             micpga: MICPGA_DEFAULT,
             mixer: MixerRunner::default(),
             apply_mixer: true,
@@ -336,23 +339,34 @@ impl Framer {
 /// lanes instead of the processed stream.
 pub fn capture_command(cfg: &CaptureConfig, raw: bool) -> Option<(String, Vec<String>)> {
     if let (true, Some(f)) = (raw, &cfg.raw_fallback) {
-        return Some((
-            cfg.pw_record_bin.clone(),
-            [
-                "--raw",
-                "--rate",
-                "16000",
-                "--channels",
-                &f.format.channels.to_string(),
-                "--format",
-                "s24",
-                "--target",
-                &f.target,
-                "-",
-            ]
-            .map(String::from)
-            .to_vec(),
-        ));
+        let mut args = [
+            "--raw",
+            "--rate",
+            "16000",
+            "--channels",
+            &f.format.channels.to_string(),
+            "--format",
+            "s24",
+            "--target",
+            &f.target,
+        ]
+        .map(String::from)
+        .to_vec();
+
+        if cfg.ak5704 {
+            let positions = (0..f.format.channels)
+                .map(|lane| format!("AUX{lane}"))
+                .collect::<Vec<_>>()
+                .join(",");
+
+            args.push("--channel-map".into());
+            args.push(positions);
+            args.push("-P".into());
+            args.push("{ stream.dont-remix = true node.dont-fallback = true }".into());
+        }
+
+        args.push("-".into());
+        return Some((cfg.pw_record_bin.clone(), args));
     }
     match cfg.backend {
         Backend::EchoDot => {
@@ -425,14 +439,22 @@ async fn run_process(
     restart: &Notify,
     stop: &mut watch::Receiver<bool>,
 ) -> RunEnd {
-    if cfg.apply_mixer
-        && cfg.backend.echo_dot_mixer()
-        && let Err(e) = cfg
-            .mixer
-            .apply(&mixer::capture_setup(cfg.codec, cfg.micpga))
-            .await
-    {
-        return RunEnd::Died(format!("mixer setup: {e}"), false);
+    if cfg.apply_mixer && cfg.backend.echo_dot_mixer() {
+        let setup = if cfg.ak5704 {
+            match &cfg.backend {
+                Backend::EchoDot => mixer::ak5704_capture_setup(),
+                // PipeWire sets the clock before opening the PCM.
+                _ => Vec::new(),
+            }
+        } else {
+            mixer::capture_setup(cfg.codec, cfg.micpga)
+        };
+
+        if !setup.is_empty()
+            && let Err(e) = cfg.mixer.apply(&setup).await
+        {
+            return RunEnd::Died(format!("mixer setup: {e}"), false);
+        }
     }
     let (bin, args) = capture_command(cfg, raw).expect("process backend");
     // How long the processed stream may stay silent before the raw lanes, and
@@ -522,7 +544,7 @@ async fn run_process(
                 *warned = false;
                 tracing::info!("microphone: the processed stream delivers again");
             }
-            if cfg.apply_mixer && cfg.backend.echo_dot_mixer() {
+            if cfg.apply_mixer && cfg.backend.echo_dot_mixer() && !cfg.ak5704 {
                 // Once PipeWire has opened the microphones, check that every
                 // setting held (see MixerRunner::check).
                 let (runner, setup) = (
@@ -639,6 +661,44 @@ async fn run_wav(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ak5704_raw_fallback_preserves_physical_channels() {
+        let mut cfg = CaptureConfig::new(Backend::EchoDotPipeWire);
+        cfg.ak5704 = true;
+
+        cfg.raw_fallback = Some(RawFallback {
+            target: "dot_mics".into(),
+            format: CaptureFormat {
+                channels: 6,
+                mic_lanes: vec![1, 2, 3],
+                ..CaptureFormat::default()
+            },
+            after: Duration::from_secs(1),
+            retry_after: Duration::from_secs(60),
+        });
+
+        let (_, args) = capture_command(&cfg, true).unwrap();
+
+        assert_eq!(
+            args.join(" "),
+            "--raw --rate 16000 --channels 6 --format s24 \
+--target dot_mics --channel-map AUX0,AUX1,AUX2,AUX3,AUX4,AUX5 \
+-P { stream.dont-remix = true node.dont-fallback = true } -"
+        );
+
+        // The processed mono stream must not inherit the raw channel map.
+        let (_, processed) = capture_command(&cfg, false).unwrap();
+        assert!(!processed.iter().any(|a| a == "--channel-map"));
+
+        // Existing TI behaviour remains unchanged.
+        cfg.ak5704 = false;
+        let (_, ti) = capture_command(&cfg, true).unwrap();
+        assert_eq!(
+            ti.join(" "),
+            "--raw --rate 16000 --channels 6 --format s24 --target dot_mics -"
+        );
+    }
 
     fn write_wav(path: &Path, rate: u32, channels: u16, samples: &[i16]) {
         let spec = hound::WavSpec {

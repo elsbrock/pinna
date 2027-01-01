@@ -9,21 +9,49 @@
 set -eu
 
 if tr '\0' '\n' < /sys/firmware/devicetree/base/compatible | grep -qx 'mediatek,mt8519'; then
-    # The MT8519's microphone PCM (UL9) opens only with a back end routed to
-    # it. PipeWire opens it as soon as it starts, before pinnad writes the
-    # AFE's routes, and without them the kernel found no back end and the
-    # microphones' node stayed in error (C2N6L4, 2026-11-26). These are the
-    # routes of pinna-audio's MT8519 capture setup: the converter's slots to
-    # channels 0-3, the speaker's loopback to 4-5. pinnad writes them again.
-    # The converter (TLV320ADC5140) puts a channel on its TDM output only
-    # with that channel's ASI_EN switch on; mainline leaves them off, where
-    # Amazon's driver turned them on, and the microphones read exact zeros
-    # (C2N6L4, 2026-11-26).
-    for route in "O26 I42" "O27 I43" "O28 I44" "O29 I45" "O30 I40" "O31 I41" \
-        CH1_ASI_EN CH2_ASI_EN CH3_ASI_EN; do
+    # Identify the bound microphone ADC independently of the board ID.
+    akm=$(readlink /sys/bus/i2c/devices/4-0010/driver 2>/dev/null || true)
+    ti=$(readlink /sys/bus/i2c/devices/4-004c/driver 2>/dev/null || true)
+
+    case "${akm##*/}:${ti##*/}" in
+        ak5704:)
+            adc=ak5704
+            ;;
+        :tlv320adcx140-codec)
+            adc=ti
+            ;;
+        *)
+            echo "pinna pipewire: unknown or ambiguous ADC configuration" >&2
+            exit 1
+            ;;
+    esac
+
+    # Common AFE routes: ADC slots 0-3, playback references 4-5.
+    for route in "O26 I42" "O27 I43" "O28 I44" "O29 I45" "O30 I40" "O31 I41"; do
         amixer -q -c 0 cset name="$route Switch" 1 ||
             echo "pinna pipewire: could not set the $route Switch" >&2
     done
+
+    case "$adc" in
+        ti)
+            # Preserve existing TI converter initialisation.
+            for route in CH1_ASI_EN CH2_ASI_EN CH3_ASI_EN; do
+                amixer -q -c 0 cset name="$route Switch" 1 ||
+                    echo "pinna pipewire: could not set the $route Switch" >&2
+            done
+            ;;
+        ak5704)
+            # Configure the ADC before the first capture PCM opens.
+            for channel in 1A 1B 2A 2B; do
+                amixer -q -c 0 sset "AK5704 ADC${channel} Enable" On ||
+                    exit 1
+            done
+            amixer -q -c 0 sset "AK5704 Clock Mode Select" "MKCI PLL Mode" ||
+                exit 1
+            ;;
+    esac
+
+    echo "pinna pipewire: capture ADC $adc" >&2
     exec /usr/bin/pipewire -c pinna-echo-dot-5.conf
 fi
 exec /usr/bin/pipewire

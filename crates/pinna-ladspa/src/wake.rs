@@ -32,7 +32,8 @@ use pinna_audio::dsp::{
     Calibration, HighPass, LOGICAL_CHANNELS, MIC_MASK_ALL, apply_digital_gain, saturate_s16,
 };
 use pinna_audio::echocancel::LinearEchoCanceller;
-use pinna_hal::board::{Board, ECHO_DOT_2};
+use pinna_hal::board::adc::{self, CaptureAdc};
+use pinna_hal::board::{Board, ECHO_DOT_2, Soc};
 use std::os::raw::{c_char, c_int, c_ulong};
 use std::panic::catch_unwind;
 use std::path::Path;
@@ -143,6 +144,15 @@ pub struct Lanes {
 }
 
 impl Lanes {
+    pub fn for_adc(board: &Board, adc: CaptureAdc) -> Self {
+        let mut lanes = Self::of(board);
+        lanes.mics = adc.mic_mask();
+        let refs = adc.reference_lanes();
+        lanes.reference = [refs[0], refs[refs.len() - 1]];
+        lanes.reference_count = refs.len();
+        lanes
+    }
+
     pub fn of(board: &Board) -> Lanes {
         let mics = &board.mics;
         let speaker = if board.audio.aux_output {
@@ -174,6 +184,7 @@ struct Wake {
     highpass: HighPass,
     /// For the ring's direction only.
     beamformer: Box<Beamformer>,
+    directional: bool,
     /// `None` where the snapshot can't be created (PipeWire off the device).
     view: Option<BeamViewWriter>,
     lanes: [usize; LOGICAL_CHANNELS],
@@ -186,6 +197,7 @@ struct Wake {
 impl Wake {
     fn set_mask(&mut self, mask: u8) {
         let mask = mask & self.board.mics;
+        self.mask = mask;
         self.lane_count = 0;
         for lane in 0..LOGICAL_CHANNELS {
             if mask & (1 << lane) != 0 {
@@ -202,7 +214,23 @@ unsafe extern "C" fn instantiate(_d: *const Descriptor, rate: c_ulong) -> Handle
     }
     catch_unwind(|| {
         let described = pinna_hal::board::detect().unwrap_or(&ECHO_DOT_2);
-        let board = Lanes::of(described);
+        let capture_adc = if described.soc == Soc::Mt8519 {
+            match adc::detect() {
+                Some(adc) => Some(adc),
+                None => {
+                    eprintln!("pinna_wake: MT8519 capture ADC unavailable");
+                    return ptr::null_mut();
+                }
+            }
+        } else {
+            None
+        };
+        let board = match capture_adc {
+            Some(adc) => Lanes::for_adc(described, adc),
+            None => Lanes::of(described),
+        };
+        // The three active AK5704 slots are known, but their positions are not.
+        let directional = capture_adc != Some(CaptureAdc::Ak5704);
         // The beams are designed for where this board's microphones are, so
         // the ring points the right way on any array.
         let mics = &described.mics;
@@ -217,7 +245,12 @@ unsafe extern "C" fn instantiate(_d: *const Descriptor, rate: c_ulong) -> Handle
             canceller: Box::new(LinearEchoCanceller::new()),
             highpass: HighPass::new(),
             beamformer: Box::new(beamformer),
-            view: BeamViewWriter::create(Path::new(beamview::PATH)).ok(),
+            directional,
+            view: if directional {
+                BeamViewWriter::create(Path::new(beamview::PATH)).ok()
+            } else {
+                None
+            },
             lanes: [0; LOGICAL_CHANNELS],
             lane_count: 0,
             mask: 0,
@@ -318,7 +351,9 @@ unsafe extern "C" fn run(h: Handle, n: c_ulong) {
         let e = p.canceller.process(mic, r / reference_count as f32);
         let mut y = [p.highpass.sample(saturate_s16(e.round() as i64))];
         apply_digital_gain(&mut y, p.gain_hundredths);
-        p.beamformer.sample(&logical);
+        if p.directional {
+            p.beamformer.sample(&logical);
+        }
         // SAFETY: as above.
         unsafe { *out.add(i) = f32::from(y[0]) / 32768.0 };
     }
@@ -377,6 +412,23 @@ mod tests {
         let lanes = Lanes::of(Model::EchoDot5.board());
         assert_eq!(lanes.mics, 0b111);
         assert_eq!((lanes.reference[0], lanes.reference_count), (4, 1));
+    }
+
+    #[test]
+    fn ak5704_uses_three_active_mics_and_both_references() {
+        let lanes = Lanes::for_adc(Model::EchoDot5.board(), CaptureAdc::Ak5704);
+        assert_eq!(lanes.mics, 0b1110);
+        assert_eq!(lanes.reference, [4, 5]);
+        assert_eq!(lanes.reference_count, 2);
+    }
+
+    #[test]
+    fn ti_adc_preserves_existing_lanes() {
+        let board = Model::EchoDot5.board();
+        assert_eq!(
+            Lanes::for_adc(board, CaptureAdc::Tlv320Adc5140),
+            Lanes::of(board),
+        );
     }
 
     /// Lane 2 alone, lanes 0, 1 and 3..6 unlinked, the reference silent on
